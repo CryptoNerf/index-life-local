@@ -69,7 +69,13 @@ async function loadVault(transport) {
 // ── lifecycle ────────────────────────────────────────────────────────
 export async function enableEncryption(transport, passphrase) {
   await crypto.ready;
-  if (await vaultExists(transport)) {
+  // Look at the folder as it is NOW. The Drive transport answers get() from
+  // the file index of its last listing, and minutes can pass between
+  // connecting and typing a passphrase: a vault the computer created in the
+  // meantime was not in that index, so this check said "no vault", and a
+  // second vault.json — a second key — went into the folder beside it.
+  const names = await transport.list();
+  if (names.includes(VAULT_FILENAME) || (await vaultExists(transport))) {
     throw new Error('a vault already exists — unlock it instead');
   }
   const { vault, vaultKey, recoveryKey } = crypto.createVault(passphrase);

@@ -26,8 +26,12 @@ export function wordStats(entries) {
   const stat = new Map(); // word -> { sum, count }
   for (const e of entries) {
     if (e.rating < 1 || !e.note) continue;
+    // Notes written on the desktop while its editor had colour and fill
+    // carry <span style="color: …"> wrappers; "span", "style" and "color"
+    // are not words the user wrote (same rule as app/note_text.py).
+    const text = e.note.replace(/<\/?(?:span|mark)\b[^>]*>/gi, ' ');
     const seen = new Set(
-      (e.note.toLowerCase().match(/[\p{L}]+/gu) || [])
+      (text.toLowerCase().match(/[\p{L}]+/gu) || [])
         .filter((w) => w.length >= 3 && !STOPWORDS.has(w))
     );
     for (const w of seen) {

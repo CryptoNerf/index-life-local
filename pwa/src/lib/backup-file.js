@@ -9,7 +9,7 @@
 //     origin storage, nothing to do; on iOS a Home-Screen app gets a
 //     SEPARATE container from Safari, so the file is the bridge.
 
-import { allEntries, putEntries } from './db.js';
+import { allEntries, mergeEntries } from './db.js';
 import { getDeviceId, getDeviceName } from './vault.js';
 import { buildSnapshot, mergeMoodEntries, validMood } from './snapshot.js';
 import { todayISO } from './mood.js';
@@ -53,10 +53,13 @@ export async function importBackupText(text) {
   if (!incoming || !incoming.length) {
     throw new Error('В файле нет записей дневника');
   }
-  const local = await allEntries();
-  const liveBefore = local.filter((e) => !e.deleted).length;
-  const merged = mergeMoodEntries(local, incoming);
-  await putEntries(merged);
+  // One transaction for the read and the writes (see db.mergeEntries), so
+  // an import can never store a copy of a day older than the one on screen.
+  let liveBefore = 0;
+  const merged = await mergeEntries((current) => {
+    liveBefore = current.filter((e) => !e.deleted).length;
+    return mergeMoodEntries(current, incoming);
+  });
   const liveAfter = merged.filter((e) => !e.deleted).length;
   return { added: liveAfter - liveBefore, total: liveAfter };
 }

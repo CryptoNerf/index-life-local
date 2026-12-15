@@ -167,3 +167,36 @@ describe('unlocking checks the key against the other devices', () => {
     expect(vault.isUnlocked()).toBe(false);
   });
 });
+
+// The Drive transport answers get() from the index of its last listing.
+// A vault created by another device after that listing was invisible to the
+// "is there a vault already?" check, and a second one was written beside it.
+describe('enableEncryption looks at the folder as it is now', () => {
+  class StaleIndexTransport extends MemoryTransport {
+    constructor() {
+      super();
+      this.index = new Set();           // what the last list() saw
+    }
+
+    async list() {
+      this.index = new Set(this.files.keys());
+      return [...this.index];
+    }
+
+    async get(name) {
+      return this.index.has(name) ? super.get(name) : null;
+    }
+  }
+
+  it('refuses when another device created a vault since the last listing', async () => {
+    const transport = new StaleIndexTransport();
+    await transport.list();                               // connected: empty folder
+    const theirs = JSON.stringify(crypto.createVault('their passphrase').vault);
+    transport.files.set('vault.json', theirs);            // the desktop sets up
+
+    await expect(vault.enableEncryption(transport, 'my passphrase'))
+      .rejects.toThrow(/already exists/);
+    expect(transport.files.get('vault.json')).toBe(theirs);
+    expect(vault.isEncryptionEnabled()).toBe(false);
+  });
+});

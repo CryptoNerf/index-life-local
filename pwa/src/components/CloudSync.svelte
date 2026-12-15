@@ -211,7 +211,7 @@
     {#if devices.length}
       <div class="dev-list">
         <div class="dev-title">Устройства в облаке</div>
-        {#each devices as d (d.id)}
+        {#each devices as d (d.file)}
           <div class="dev-row">
             {d.self ? '📱' : '💻'} {d.name || (d.self ? 'это устройство' : 'устройство')}{d.self && d.name ? ' (это устройство)' : ''}
             · {d.id.slice(0, 8)}… · {d.at ? timeAgo(d.at) : 'ещё не синхронизировалось'}

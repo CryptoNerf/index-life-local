@@ -3,9 +3,10 @@
 // calls syncWith(transport) with a configured cloud transport (Google Drive,
 // …); the engine and crypto do the rest.
 
-import { allEntries, putEntries } from './db.js';
+import { allEntries, mergeEntries } from './db.js';
 import { getDeviceId, getDeviceName, getVaultKey, isEncryptionEnabled } from './vault.js';
 import { fullSync } from './sync.js';
+import { mergeMoodEntries } from './snapshot.js';
 import { recordConflicts } from './conflicts.js';
 
 // ── Change marks ─────────────────────────────────────────────────────
@@ -101,10 +102,17 @@ export async function syncWith(transport) {
   const deviceId = getDeviceId();
   const local = await allEntries();
   const stats = { locked: 0, errors: 0 };
-  const merged = await fullSync(transport, deviceId, local, vk, stats,
-                                getDeviceName(),
-                                { seen: loadSeenTags(), lastHash: loadPushHash() });
-  await putEntries(merged);
+  const fromCloud = await fullSync(transport, deviceId, local, vk, stats,
+                                   getDeviceName(),
+                                   { seen: loadSeenTags(), lastHash: loadPushHash() });
+  // `fromCloud` was merged from the entries as they were before the network
+  // round trip. Anything saved on this device since then is newer than it
+  // and must survive: merge it into what the store holds now, under the
+  // same last-write-wins rule, instead of writing it over the top. A day
+  // saved meanwhile is not in what was just pushed either — its own save
+  // has a sync scheduled, and the changed content hash makes that one push.
+  const merged = await mergeEntries(
+    (current) => mergeMoodEntries(current, fromCloud));
   cachePeerNames(stats.names);
   // Change marks are committed only now — after the merged result is stored.
   // Recording them earlier would let a failed save make the next cycle skip a
@@ -144,7 +152,8 @@ export async function listDevices(transport, ownDeviceId = getDeviceId()) {
       continue;
     }
     const env = isEnvelope(obj);
-    const id = (env ? obj.device : obj.device_id) || '?';
+    // A string, whatever the blob says: the panel slices it for display.
+    const id = String((env ? obj.device : obj.device_id) || '?');
     const at = toEpochMs(env ? obj.written_at : obj.generated_at);
     const self = id === ownDeviceId;
     // Display name: plaintext desktop snapshots carry it in the open;
@@ -152,6 +161,9 @@ export async function listDevices(transport, ownDeviceId = getDeviceId()) {
     const peerName = env ? getPeerName(id)
       : (typeof obj.device_name === 'string' ? obj.device_name : getPeerName(id));
     out.push({
+      // The blob's own name is the one thing that cannot repeat in a
+      // folder; two blobs can claim the same device id.
+      file: name,
       id, at, encrypted: env, self,
       name: self ? getDeviceName() : (peerName || null)
     });

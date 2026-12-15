@@ -91,6 +91,47 @@ export async function putEntries(entries) {
   await Promise.all(entries.map((e) => asPromise(s.put(e))));
 }
 
+// Merge into the store inside ONE transaction: read every row, hand them to
+// `mergeFn`, write back only the rows it changed. Returns the merged array.
+//
+// This is how a sync result must land. A sync reads the entries, spends
+// seconds on the network, and then stores its merged copy — and a day saved
+// in those seconds was overwritten by the copy made before it: tap Save,
+// add a line, tap Save again while the first save is still on its way to the
+// cloud, and the second version was gone from the phone. Merging against
+// what the store holds NOW, with the read and the writes in one transaction,
+// leaves no moment for a save to fall into.
+//
+// `mergeFn(current)` must return the rows it did not touch as the same
+// objects (mergeMoodEntries does), which is how "changed" is told here.
+// Everything happens inside the request callback, with nothing awaited, so
+// the transaction never goes inactive on any browser.
+export async function mergeEntries(mergeFn) {
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE, 'readwrite');
+    const s = tx.objectStore(STORE);
+    let result = [];
+    const req = s.getAll();
+    req.onsuccess = () => {
+      try {
+        const current = req.result || [];
+        const before = new Map(current.map((e) => [e.date, e]));
+        result = mergeFn(current);
+        for (const row of result) {
+          if (before.get(row.date) !== row) s.put(row);
+        }
+      } catch (err) {
+        try { tx.abort(); } catch { /* already finished */ }
+        reject(err);
+      }
+    };
+    tx.oncomplete = () => resolve(result);
+    tx.onerror = () => reject(tx.error || req.error);
+    tx.onabort = () => reject(tx.error || new Error('merge aborted'));
+  });
+}
+
 // Ask the browser to keep our data from being evicted under storage pressure.
 // Returns true if storage is now persistent. Part of the "never silently lose
 // data" guarantee for phone-only users (alongside cloud sync + markdown export).
