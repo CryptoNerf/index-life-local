@@ -14,6 +14,7 @@ from flask import render_template, jsonify, current_app
 
 from app import db
 from app.models import MindCluster, MindClusterEntry, MoodEntry
+from app.note_text import plain_text
 from . import bp
 from .analysis import MIN_TOPIC_ENTRIES, _is_insufficient_label
 
@@ -68,7 +69,9 @@ def _data_note(size):
 
 
 def _snippet(note, limit=140):
-    text = ' '.join((note or '').split())
+    # plain_text: the panel shows notes as text, so the editor's colour
+    # markup (<span style="…">) would otherwise be printed as written.
+    text = ' '.join(plain_text(note).split())
     if len(text) > limit:
         return text[:limit].rstrip() + '…'
     return text
@@ -129,7 +132,7 @@ def api_graph():
             entries_data.append({
                 'date': entry.date.isoformat(),
                 'rating': entry.rating,
-                'note': entry.note or '',
+                'note': plain_text(entry.note),
             })
 
         entry_count = c.entry_count or len(member_ids)

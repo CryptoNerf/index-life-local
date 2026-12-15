@@ -178,8 +178,10 @@ def name_cluster(cluster_entry_ids, llm, max_entries=MAX_TOPIC_ENTRIES):
     )
 
     lines = []
+    from app.note_text import plain_text
     for e in selected:
-        note = (e.note or '').strip()[:MAX_NOTE_CHARS]
+        # The words, not the editor's colour markup around them.
+        note = plain_text(e.note).strip()[:MAX_NOTE_CHARS]
         lines.append(f'[{e.date.isoformat()}] Настроение: {e.rating}/10. {note}')
     entries_text = context_line + '\n\n' + '\n'.join(lines)
 
@@ -235,13 +237,19 @@ def name_cluster(cluster_entry_ids, llm, max_entries=MAX_TOPIC_ENTRIES):
 def save_clusters_to_db(pipeline_result, llm, progress_cb=None):
     """Persist clustering result to DB.
 
-    Three phases, each separated by db.session.remove() so the SQLite
-    write lock isn't held across the multi-minute LLM naming loop:
+    Two phases, so the SQLite write lock isn't held across the multi-minute
+    LLM naming loop:
 
-    1. Clear old data (short write, commit, release).
-    2. Name every cluster via LLM (NO DB activity — collect names as
-       Python primitives).
-    3. Write all clusters in a single short batch transaction.
+    1. Name every cluster via LLM (NO DB writes — collect names as Python
+       primitives).
+    2. Replace the old map with the new one in a single short transaction.
+
+    The old clusters used to be deleted first, before the naming. Naming
+    takes minutes and the analysis starts right after a day is saved, which
+    is when the app is usually closed — so the process ended somewhere in
+    the loop with the old map already gone and the new one never written,
+    and the neural map came up empty at the next launch. The map on screen
+    now stays until its replacement is complete.
 
     Previously, phase 2 used db.session.flush() inside the loop, which
     started a write transaction and held the WAL write lock for the
@@ -251,17 +259,11 @@ def save_clusters_to_db(pipeline_result, llm, progress_cb=None):
 
     *progress_cb(i, total)* is called after each cluster is named.
     """
-    # Phase 1: clear existing clusters
-    MindClusterEntry.query.delete()
-    MindCluster.query.delete()
-    db.session.commit()
-    db.session.remove()
-
     clusters = pipeline_result['clusters']
     total = len(clusters)
 
-    # Phase 2: name each cluster via LLM. Collect results as primitives so
-    # phase 3 can do a single fast batch write.
+    # Phase 1: name each cluster via LLM. Collect results as primitives so
+    # phase 2 can do a single fast batch write.
     named = []
     for i, c in enumerate(clusters):
         label, description, weight = name_cluster(c['entry_ids'], llm)
@@ -278,7 +280,11 @@ def save_clusters_to_db(pipeline_result, llm, progress_cb=None):
         if progress_cb:
             progress_cb(i + 1, total)
 
-    # Phase 3: batch write — short transaction, no LLM calls.
+    # Phase 2: swap the maps — short transaction, no LLM calls. The delete
+    # and the inserts commit together, so there is never a moment (or a
+    # crash) with neither map in the database.
+    MindClusterEntry.query.delete()
+    MindCluster.query.delete()
     saved = []
     for nc in named:
         cluster_obj = MindCluster(

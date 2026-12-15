@@ -1095,7 +1095,10 @@ def words():
     word_to_ratings = {}
     for e in entries:
         seen = set()
-        for w in re.findall(r"[A-Za-zА-Яа-яЁё]{4,}", e.note.lower()):
+        # plain_text: a note written while the editor had colour and fill
+        # carries <span style="color: …"> wrappers, and "span", "style" and
+        # "color" are not words the user wrote.
+        for w in re.findall(r"[A-Za-zА-Яа-яЁё]{4,}", plain_text(e.note).lower()):
             if w in _STOPWORDS or w in seen or _is_person(w):
                 continue
             seen.add(w)
@@ -1614,7 +1617,7 @@ def activities_zoom():
             'name': edate.isoformat(),
             'date': edate.isoformat(),
             'rating': rating,
-            'note': note or '',
+            'note': plain_text(note),
             'value': 1,
         })
 

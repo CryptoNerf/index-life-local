@@ -10,6 +10,24 @@
   {{ customization_css }}
 </head>
 <body>
+  {# A preview mark that stands for a day (or an average of days). The cards
+     follow the same rule as the charts behind them: while the calendar grid
+     is coloured by rating and the chart has no colour of its own (nor the
+     global chart colour), the mark takes the grid's colour for its rating;
+     otherwise it stays the chart's colour at an opacity. `opacity` is the
+     look without the scale, and the rating is read back from it with the
+     charts' own shading rule (opacity = 1 - (rating - 1) / 9 * 0.85), so a
+     darker mark is a worse day in both looks. #}
+  {% macro day_fill(chart, opacity, rating=none, across=false) -%}
+    {%- set r = rating if rating is not none else 1 + (1 - opacity) / 0.85 * 9 -%}
+    {%- set c = none -%}
+    {%- if cz_rating_scale -%}
+      {%- set c = cz_rating_scale.color_across(chart, (r - 1) / 9) if across
+                  else cz_rating_scale.color(chart, r) -%}
+    {%- endif -%}
+    {%- if c %}style="fill: {{ c }}; fill-opacity: 1"{% else %}fill="currentColor" fill-opacity="{{ opacity }}"{% endif -%}
+  {%- endmacro %}
+
   <header class="main-header">
     <nav class="top-menu">
       <a href="{{ url_for('main.mood_grid') }}" class="menu-link">{{ t('nav.mood_grid') }}</a>
@@ -44,7 +62,7 @@
               {% if c.in_year %}
                 {% if c.rating %}
                   <rect x="{{ c.x }}" y="{{ c.y }}" width="{{ preview_heat.cell }}" height="{{ preview_heat.cell }}"
-                        fill="currentColor" fill-opacity="{{ 1.0 - (c.rating - 1) / 9 * 0.85 }}"/>
+                        {{ day_fill('overview', 1.0 - (c.rating - 1) / 9 * 0.85, rating=c.rating) }}/>
                 {% else %}
                   {# Empty heatmap cell — fill follows the calendar's
                      empty-cube colour, stroke is the chart's grid colour.
@@ -88,9 +106,11 @@
               <circle cx="60" cy="60" r="32"/>
               <circle cx="60" cy="60" r="44"/>
             </g>
-            {% set pts = [[60,52],[68,56],[72,64],[64,72],[52,66],[48,54],[60,44],[76,50],[82,68],[70,82],[50,82],[38,64],[44,44],[62,32],[84,36],[96,58],[88,84],[60,96],[30,88],[20,62]] %}
+            {# x, y and an illustrative rating: one colour without the scale,
+               a run of good and bad stretches on it, like a real year. #}
+            {% set pts = [[60,52,7],[68,56,8],[72,64,6],[64,72,5],[52,66,7],[48,54,8],[60,44,9],[76,50,6],[82,68,4],[70,82,5],[50,82,6],[38,64,7],[44,44,8],[62,32,9],[84,36,7],[96,58,6],[88,84,5],[60,96,3],[30,88,4],[20,62,6]] %}
             {% for p in pts %}
-              <circle cx="{{ p[0] }}" cy="{{ p[1] }}" r="2" fill="currentColor"/>
+              <circle cx="{{ p[0] }}" cy="{{ p[1] }}" r="2" {{ day_fill('spiral', 1, rating=p[2]) }}/>
             {% endfor %}
           </svg>
         </div>
@@ -113,8 +133,14 @@
               ['M60,60 Q38,52 14,42 Q12,44 14,48 Q36,56 60,60 Z', 0.40]
             ] %}
             <circle cx="60" cy="60" r="40" fill="none" style="stroke: var(--chart-grid-color, #eaeaea)" stroke-width="0.5"/>
+            {# The rose spreads the palette from its worst weekday to its best
+               (see graphics_rose.html), so the preview does the same: the
+               darkest petal is the red end, the lightest the green one. #}
+            {% set petal_ops = petal_paths | map(attribute=1) | list %}
+            {% set op_hi = petal_ops | max %}
+            {% set op_lo = petal_ops | min %}
             {% for p in petal_paths %}
-              <path d="{{ p[0] }}" fill="currentColor" fill-opacity="{{ p[1] }}" stroke="currentColor" stroke-width="0.7"/>
+              <path d="{{ p[0] }}" {{ day_fill('rose', p[1], rating=1 + (op_hi - p[1]) / (op_hi - op_lo) * 9, across=true) }} stroke="currentColor" stroke-width="0.7"/>
             {% endfor %}
           </svg>
         </div>
@@ -161,7 +187,7 @@
               {% set ry = 10 + loop.index0 * 14 %}
               {% for op in row %}
                 <rect x="{{ 6 + loop.index0 * 9 }}" y="{{ ry }}" width="8.5" height="13"
-                      fill="currentColor" fill-opacity="{{ op }}" stroke="#fff" stroke-width="0.6"/>
+                      {{ day_fill('rhythm', op) }} stroke="#fff" stroke-width="0.6"/>
               {% endfor %}
             {% endfor %}
           </svg>
@@ -304,6 +330,16 @@
                   stroke="currentColor" stroke-width="1.2" fill="none"/>
             <path d="M0,100 C15,70 25,85 40,65 S70,45 85,60 S110,40 120,50 L120,110 L0,110 Z"
                   fill="currentColor" fill-opacity="0.08" stroke="none"/>
+            {# The river's days are the part that follows the grid; its line
+               is a trend and keeps the chart's colour. The dots appear only
+               when they have a colour to show, so the plain preview is as
+               before. Height is the rating, as on the chart. #}
+            {% if cz_rating_scale and cz_rating_scale.follows_grid('river') %}
+              {% for x, y in [[6,94],[14,80],[22,86],[30,72],[38,70],[46,56],[54,62],[62,50],[70,58],[78,52],[86,64],[94,50],[102,44],[110,52],[116,44]] %}
+                <circle cx="{{ x }}" cy="{{ y }}" r="2.2"
+                        {{ day_fill('river', 1, rating=3 + (100 - y) / 60 * 6) }}/>
+              {% endfor %}
+            {% endif %}
           </svg>
         </div>
         <p class="viz-card-title">{{ t('graphics.card.river.title') }}</p>

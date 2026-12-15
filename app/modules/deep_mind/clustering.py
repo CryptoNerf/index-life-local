@@ -40,7 +40,11 @@ def load_embeddings():
     entry_ids = []
     vecs = []
     for entry_id, embedding, note in rows:
-        if note and note.strip():
+        # 384 floats, or it is not one of this model's vectors. A single
+        # truncated row made np.stack raise and no map could be built at
+        # all; skipped, the entry simply waits for its embedding to be
+        # rewritten.
+        if note and note.strip() and embedding and len(embedding) == 384 * 4:
             entry_ids.append(entry_id)
             vecs.append(np.frombuffer(embedding, dtype=np.float32).copy())
     if not vecs:
