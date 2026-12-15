@@ -1903,10 +1903,14 @@ def _drop_photo(person):
 def _apply_avatar(person):
     """Set the person's avatar from the form: an uploaded photo wins; otherwise a
     picked silhouette from the library; otherwise leave the current one."""
-    from werkzeug.utils import secure_filename
     file = request.files.get('photo')
     if file and file.filename:
-        ext = os.path.splitext(secure_filename(file.filename))[1].lower()
+        # The extension is read from the name as uploaded. secure_filename()
+        # drops every non-ASCII character, so "мама.png" came out as "png"
+        # with no extension, failed the check below, and the photo was
+        # ignored without a word. The stored name is built here anyway, so
+        # nothing from the upload reaches the filesystem.
+        ext = os.path.splitext(file.filename)[1].lower()
         if ext in ('.jpg', '.jpeg', '.png', '.gif', '.webp'):
             fname = f'person_{person.id}{ext}'
             if person.photo_filename and person.photo_filename != fname:

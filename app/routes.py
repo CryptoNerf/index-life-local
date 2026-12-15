@@ -75,6 +75,24 @@ def allowed_file(filename, allowed_extensions):
            filename.rsplit('.', 1)[1].lower() in allowed_extensions
 
 
+def stored_photo_name(original: str) -> str:
+    """The name a profile photo is saved under: an ASCII stem, a timestamp
+    so a replaced photo is never served from cache, and the real extension.
+
+    The extension comes from the original name (already checked against
+    ALLOWED_EXTENSIONS by the caller), not from secure_filename's output,
+    which loses it whenever the stem has no ASCII letters.
+    """
+    ext = original.rsplit('.', 1)[1].lower() if '.' in original else ''
+    stem = secure_filename(original.rsplit('.', 1)[0]) if '.' in original else ''
+    # secure_filename('фото') is '' and secure_filename('фото.png') is 'png':
+    # either way there is no usable stem.
+    if not stem or stem.lower() == ext:
+        stem = 'photo'
+    name = f'{stem[:80]}_{int(datetime.now().timestamp())}'
+    return f'{name}.{ext}' if ext else name
+
+
 def normalize_note(note):
     """Normalize markdown saved from the editor to avoid blank lines."""
     if not note:
@@ -523,11 +541,11 @@ def account():
                             log.warning('Could not delete old photo %s: %s',
                                         old_photo_path, exc)
 
-                    # Save new photo
-                    filename = secure_filename(file.filename)
-                    # Add timestamp to avoid conflicts
-                    name, ext = os.path.splitext(filename)
-                    filename = f"{name}_{int(datetime.now().timestamp())}{ext}"
+                    # Save new photo. The stored name is built here, not
+                    # taken from the upload: secure_filename() drops every
+                    # non-ASCII character, so "фото.png" became "png" and the
+                    # file was saved with no extension at all.
+                    filename = stored_photo_name(file.filename)
 
                     filepath = Path(current_app.config['UPLOAD_FOLDER']) / filename
                     file.save(str(filepath))

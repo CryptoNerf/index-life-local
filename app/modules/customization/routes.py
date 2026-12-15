@@ -214,6 +214,17 @@ for _ctrl in _CHART_CONTROLS.values():
     elif _t == 'unit':
         _VALIDATORS[_ctrl['key']] = _is_valid_unit_interval
 
+def _is_acceptable(key, value) -> bool:
+    """A known key with a value its validator passes.
+
+    Every setting is a string. The type is checked here, once, because the
+    validators assume it: a list sent for a font id reached `value in <set>`
+    and came back as an internal error instead of a rejected key.
+    """
+    validator = _VALIDATORS.get(key) if isinstance(key, str) else None
+    return validator is not None and isinstance(value, str) and bool(validator(value))
+
+
 # All keys the API will accept. Anything outside is rejected.
 _ALLOWED_KEYS = set(_VALIDATORS.keys())
 
@@ -226,7 +237,11 @@ _SECTION_KEYS = {
     'sec-bg': {
         'bg-type', 'bg-color',
         'bg-gradient-from', 'bg-gradient-to', 'bg-gradient-angle',
+        'bg-gradient-shape',
         'bg-image-filename', 'bg-image-blur', 'bg-image-opacity',
+        # Sampled from the image at upload; without the image it would go
+        # on steering the automatic text colour.
+        'bg-image-avg-color',
     },
     'sec-text': {
         'text-color', 'text-muted', 'heading-color', 'brand-color',
@@ -253,6 +268,14 @@ _SECTION_KEYS = {
         'neural-node-color', 'neural-node-active-color',
         'neural-edge-color', 'neural-glow-color', 'neural-canvas-bg',
     },
+    # The section has had a reset button since it was added, and no entry
+    # here: pressing it answered "unknown section: sec-avatar".
+    'sec-avatar': {
+        'avatar-type', 'avatar-color',
+        'avatar-gradient-from', 'avatar-gradient-to',
+        'avatar-gradient-angle', 'avatar-gradient-shape',
+        'avatar-image-filename',
+    },
     'sec-mosaic': {
         'mosaic-enabled', 'mosaic-filled-filename',
         'mosaic-empty-mode', 'mosaic-empty-filename',
@@ -275,6 +298,75 @@ _MAX_FONT_BYTES   = 5 * 1024 * 1024      # 5 MB for fonts
 _ALLOWED_IMAGE_EXTS = {'.jpg', '.jpeg', '.png', '.webp', '.gif'}
 _ALLOWED_FONT_EXTS  = {'.ttf', '.otf', '.woff', '.woff2'}
 _BG_MAX_PIXELS = 2560  # longest side after auto-resize
+
+
+def _prepare_image(raw: bytes) -> tuple[bytes, str]:
+    """(bytes to store, average colour as #rrggbb or '') for an uploaded image.
+
+    The file is stored exactly as uploaded unless it has to change: it is
+    larger than _BG_MAX_PIXELS on a side, or its EXIF says it is rotated.
+    Then it is re-encoded in its OWN format.
+
+    It used to be re-encoded always, and in the wrong format: the EXIF step
+    returns a copy that no longer knows what format it came from, so every
+    upload was written out as JPEG whatever its extension said. A PNG lost
+    its transparency (a mosaic cell image became a white square), and an
+    animated GIF became its first frame.
+
+    Without Pillow (it is not part of the frozen build) the file is stored
+    as-is and there is no average colour.
+    """
+    try:
+        from PIL import Image, ImageOps
+        from io import BytesIO
+        img = Image.open(BytesIO(raw))
+        fmt = (img.format or '').upper()
+        animated = bool(getattr(img, 'is_animated', False))
+        try:
+            rotated = img.getexif().get(0x0112, 1) not in (None, 1)
+        except Exception:
+            rotated = False
+        too_big = max(img.size) > _BG_MAX_PIXELS
+
+        out_bytes = raw
+        frame = img
+        # An animation is left alone: resizing it means re-encoding every
+        # frame, and a smaller still picture is not what was uploaded.
+        if (too_big or rotated) and not animated and fmt in ('JPEG', 'PNG', 'WEBP', 'GIF'):
+            work = ImageOps.exif_transpose(img)
+            if too_big:
+                work.thumbnail((_BG_MAX_PIXELS, _BG_MAX_PIXELS), Image.LANCZOS)
+            kwargs = {}
+            if fmt == 'JPEG':
+                kwargs['quality'] = 85
+                # JPEG has no alpha and no palette: flatten onto white.
+                if work.mode not in ('RGB', 'L'):
+                    rgba = work.convert('RGBA')
+                    flat = Image.new('RGB', rgba.size, (255, 255, 255))
+                    flat.paste(rgba, mask=rgba.split()[3])
+                    work = flat
+            buf = BytesIO()
+            work.save(buf, format=fmt, **kwargs)
+            out_bytes = buf.getvalue()
+            frame = work
+
+        # Average colour on a 32×32 downscale — cheap, and good enough to
+        # pick black or white text by luma. Auto-invert reads it back from
+        # the saved setting on every page render.
+        avg_hex = ''
+        sample = frame.convert('RGB').resize((32, 32), Image.LANCZOS)
+        # tobytes(), not getdata(): the latter is deprecated in Pillow 12.
+        data = sample.tobytes()            # r, g, b, r, g, b, …
+        count = len(data) // 3
+        if count:
+            r = sum(data[0::3]) // count
+            g = sum(data[1::3]) // count
+            b = sum(data[2::3]) // count
+            avg_hex = f'#{r:02x}{g:02x}{b:02x}'
+        return out_bytes, avg_hex
+    except Exception:
+        # Not an image Pillow can read, or no Pillow: keep the upload.
+        return raw, ''
 
 
 def _load_row() -> UserCustomization:
@@ -344,8 +436,7 @@ def api_save():
     accepted = {}
     rejected = []
     for k, v in incoming.items():
-        validator = _VALIDATORS.get(k)
-        if validator is None or not validator(v):
+        if not _is_acceptable(k, v):
             rejected.append(k)
             continue
         accepted[k] = v
@@ -393,51 +484,7 @@ def api_upload_bg():
     if ext not in _ALLOWED_IMAGE_EXTS:
         return jsonify({'error': 'unsupported format'}), 400
 
-    # Try to resize via Pillow; fall back to storing as-is on import
-    # error (Pillow is part of Flask deps, but be defensive).
-    out_bytes = raw
-    avg_hex = ''
-    try:
-        from PIL import Image
-        from io import BytesIO
-        img = Image.open(BytesIO(raw))
-        # Strip EXIF rotation so we don't render sideways
-        if hasattr(img, 'getexif'):
-            from PIL import ImageOps
-            img = ImageOps.exif_transpose(img)
-        # Downscale if either dimension > _BG_MAX_PIXELS
-        w, h = img.size
-        if max(w, h) > _BG_MAX_PIXELS:
-            img.thumbnail((_BG_MAX_PIXELS, _BG_MAX_PIXELS), Image.LANCZOS)
-        # Encode back to original format (jpeg quality 85, otherwise default)
-        buf = BytesIO()
-        save_fmt = (img.format or 'JPEG').upper()
-        kwargs = {}
-        if save_fmt == 'JPEG':
-            kwargs['quality'] = 85
-            # JPEGs can't be RGBA; flatten transparent pixels onto white
-            if img.mode == 'RGBA':
-                from PIL import Image as _Image
-                bg = _Image.new('RGB', img.size, (255, 255, 255))
-                bg.paste(img, mask=img.split()[3])
-                img = bg
-        img.save(buf, format=save_fmt, **kwargs)
-        out_bytes = buf.getvalue()
-
-        # Sample average RGB on a 32×32 downscale — cheap, and good
-        # enough to pick black/white text via luma. Auto-invert reads
-        # this back from the saved setting on every page render, so we
-        # don't want to pay the PIL cost there.
-        sample = img.convert('RGB').resize((32, 32), Image.LANCZOS)
-        pixels = list(sample.getdata())
-        if pixels:
-            r = sum(p[0] for p in pixels) // len(pixels)
-            g = sum(p[1] for p in pixels) // len(pixels)
-            b = sum(p[2] for p in pixels) // len(pixels)
-            avg_hex = f'#{r:02x}{g:02x}{b:02x}'
-    except Exception:
-        # Storage as-is is fine; we just lose auto-resize + avg-color.
-        pass
+    out_bytes, avg_hex = _prepare_image(raw)
 
     # Random filename keeps URL guessing impractical and avoids name
     # collisions. Single-user app, but still — clean files.
@@ -517,12 +564,16 @@ def api_fonts():
 
 # ── Orphan cleanup ──────────────────────────────────────────
 
-# Keys whose value is a filename inside `uploads_dir()`. Used by the
-# garbage-collector to find files that are still referenced.
+# Keys whose value is a filename inside `uploads_dir()`. ONE list, used by
+# the garbage-collector to find files that are still referenced and by theme
+# export/import to bundle them. There were two, and the collector's lacked
+# 'avatar-image-filename': "clean up unused files" deleted the avatar
+# background that was in use.
 _UPLOAD_KEYS = (
     'bg-image-filename',
     'mosaic-filled-filename',
     'mosaic-empty-filename',
+    'avatar-image-filename',
     'custom-font-filename',
 )
 
@@ -673,16 +724,8 @@ def api_get_settings():
 # not just the settings that reference them by filename.
 _THEME_VERSION = 2
 
-# Filename keys whose value lives in `uploads_dir()`. Centralised so
-# both the export bundling and the import unpacking walk the same
-# list.
-_EXPORT_UPLOAD_KEYS = (
-    'bg-image-filename',
-    'mosaic-filled-filename',
-    'mosaic-empty-filename',
-    'avatar-image-filename',
-    'custom-font-filename',
-)
+# The same keys the orphan collector protects (see _UPLOAD_KEYS).
+_EXPORT_UPLOAD_KEYS = _UPLOAD_KEYS
 
 
 @bp.route('/customization/api/export', methods=['GET'])
@@ -802,8 +845,7 @@ def api_import():
     accepted = {}
     rejected = []
     for k, v in incoming.items():
-        validator = _VALIDATORS.get(k)
-        if validator is None or not validator(v):
+        if not _is_acceptable(k, v):
             rejected.append(k)
             continue
         accepted[k] = v

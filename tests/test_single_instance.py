@@ -183,3 +183,16 @@ def test_a_web_page_cannot_poke_the_window(client):
     _, c = client
     resp = c.post('/_instance/focus', headers={'Origin': 'https://evil.example'})
     assert resp.status_code == 403
+
+
+# ── the photo's stored name ───────────────────────────────────────────
+
+def test_a_cyrillic_photo_name_keeps_its_extension():
+    """secure_filename('фото.png') is 'png': the file used to be saved as
+    'png_<time>' with no extension."""
+    from app.routes import stored_photo_name
+    name = stored_photo_name('фото.png')
+    assert name.startswith('photo_') and name.endswith('.png')
+    assert stored_photo_name('Моё Фото.JPG').endswith('.jpg')
+    assert stored_photo_name('me.jpeg').startswith('me_')
+    assert '/' not in stored_photo_name('../../etc/passwd.png')
