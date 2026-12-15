@@ -133,3 +133,8 @@ tmp/
 # a fork should use its own client. app/google_drive.py reads it at runtime, the
 # build bundles it, and GOOGLE_DESKTOP_CLIENT_ID/_SECRET override it.
 google_client.json
+
+# Emotion-valence experiment: its own venv, the diary.db copy and every
+# intermediate file that holds note text or per-entry predictions.
+experiments/emotion_valence/.venv/
+experiments/emotion_valence/data/

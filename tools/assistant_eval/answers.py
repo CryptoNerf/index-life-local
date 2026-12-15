@@ -49,13 +49,21 @@ SKIPPED_DAYS_AGO = 2
 
 
 def diary_days():
-    """The synthetic diary, moved so that it ends today, one day left out."""
-    shift = date.today() - assistant_diary.TODAY
-    skipped = date.today() - timedelta(days=SKIPPED_DAYS_AGO)
+    """The synthetic diary, moved so that it ends today, one day left out.
+    Moved by whole weeks (the planted hard Mondays must stay Mondays), so
+    the few days that land after today are dropped."""
+    today = date.today()
+    skipped = today - timedelta(days=SKIPPED_DAYS_AGO)
     days = assistant_diary.make_diary()
     for d in days:
-        d.date = d.date + shift
-    return [d for d in days if d.date != skipped]
+        d.date = d.date + _shift()
+    return [d for d in days if d.date != skipped and d.date <= today]
+
+
+def _shift() -> timedelta:
+    """Whole weeks from the diary's own last day to today or just past it."""
+    gap = (date.today() - assistant_diary.TODAY).days
+    return timedelta(days=-(-gap // 7) * 7)
 
 
 def build_db(app, days):
@@ -167,7 +175,7 @@ def ungrounded(text: str, context: str) -> list[str]:
 
 def questions(days):
     today = date.today()
-    shift = today - assistant_diary.TODAY
+    shift = _shift()
     masha_first = assistant_diary.MASHA_FIRST + shift
     last_move = max(d.date for d in days if 'переезд' in d.themes)
     worst = min(d.rating for d in days)
