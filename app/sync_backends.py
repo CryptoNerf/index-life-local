@@ -14,7 +14,9 @@ Both implement the same tiny interface so the sync engine never cares
 which one it's talking to:
 
     list_files()            -> list[str]      # *.json names in the root
-    read(name)              -> str | None     # file text, None if gone
+    read(name)              -> str | None     # file text, None if ABSENT;
+                                              # raises BackendError when it
+                                              # could not be read
     write_atomic(name, txt) -> None           # crash-safe replace
     health_check()          -> str | None     # error message or None
 
@@ -22,8 +24,11 @@ Design rules that keep user data safe:
   * Writes are atomic: we write a temp sibling then rename/MOVE over the
     target, so a crash or partial upload never leaves a half-written
     snapshot for peers to read.
-  * Reads never mutate anything. A missing/garbage file returns None and
-    is skipped by the caller — local data is never touched as a result.
+  * Reads never mutate anything. A missing file returns None; a file that
+    is there but could not be fetched raises BackendError. The two must not
+    look alike: "no vault.json here" invites creating one, and doing that
+    because the network hiccuped would mint a second key for a folder that
+    already has one.
   * No new third-party dependencies: WebDAV is spoken over stdlib
     urllib, so the offline-friendly install stays intact.
 """
@@ -49,6 +54,12 @@ log = logging.getLogger(__name__)
 SNAPSHOT_GLOB = '*.json'
 
 _WEBDAV_TIMEOUT = 20  # seconds per request
+
+
+class BackendError(Exception):
+    """The storage answered, or failed to, in a way that says nothing about
+    whether the blob exists: a timeout, a 5xx, a refused connection, a file
+    the OS would not let us open. Callers treat it as "could not look"."""
 
 
 class SyncBackend:
@@ -115,10 +126,16 @@ class FileBackend(SyncBackend):
     def read(self, name: str) -> str | None:
         path = self.folder / name
         try:
-            return path.read_text(encoding='utf-8')
-        except (FileNotFoundError, OSError) as exc:
-            log.debug('FileBackend.read(%s) failed: %s', name, exc)
+            # errors='replace': a *.json that is not text at all (a cloud
+            # client's half-downloaded placeholder, a stray binary) used to
+            # raise UnicodeDecodeError straight through the sync cycle and
+            # stop every other device's snapshot from merging. Replaced bytes
+            # simply fail the JSON parse, which is reported per file.
+            return path.read_text(encoding='utf-8', errors='replace')
+        except FileNotFoundError:
             return None
+        except OSError as exc:
+            raise BackendError(f'cannot read {name}: {exc}') from exc
 
     def write_atomic(self, name: str, text: str) -> None:
         self.folder.mkdir(parents=True, exist_ok=True)
@@ -234,11 +251,9 @@ class WebDavBackend(SyncBackend):
         except urllib.error.HTTPError as exc:
             if exc.code == 404:
                 return None
-            log.debug('WebDAV GET(%s) HTTP %s', name, exc.code)
-            return None
+            raise BackendError(f'WebDAV GET {name}: HTTP {exc.code}') from exc
         except Exception as exc:
-            log.debug('WebDAV GET(%s) failed: %s', name, exc)
-            return None
+            raise BackendError(f'WebDAV GET {name}: {exc}') from exc
 
     def write_atomic(self, name: str, text: str) -> None:
         data = text.encode('utf-8')

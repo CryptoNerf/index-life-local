@@ -45,9 +45,9 @@ import webbrowser
 from pathlib import Path
 
 from app.nethttp import ssl_context
+from app.sync_backends import BackendError
 
-from app import db
-from app.models import SyncMeta
+from app.meta import meta_get as _meta_get, meta_set as _meta_set, meta_del as _meta_del
 
 log = logging.getLogger(__name__)
 
@@ -71,30 +71,6 @@ _FOLDER_KEY = 'gdrive_folder_id'
 _access_lock = threading.Lock()
 _access_token: str | None = None
 _access_expiry: float = 0.0
-
-
-# ── meta helpers (own copies — app.sync imports our backend, so importing
-#    back from app.sync would be circular) ────────────────────────────
-
-def _meta_get(key: str) -> str | None:
-    row = db.session.get(SyncMeta, key)
-    return row.value if row else None
-
-
-def _meta_set(key: str, value: str) -> None:
-    row = db.session.get(SyncMeta, key)
-    if row:
-        row.value = value
-    else:
-        db.session.add(SyncMeta(key=key, value=value))
-    db.session.commit()
-
-
-def _meta_del(key: str) -> None:
-    row = db.session.get(SyncMeta, key)
-    if row:
-        db.session.delete(row)
-        db.session.commit()
 
 
 # ── client credentials ────────────────────────────────────────────────
@@ -488,11 +464,11 @@ class GoogleDriveApiBackend:
         except urllib.error.HTTPError as exc:
             if exc.code == 404:
                 return None
-            log.debug('Drive read(%s) HTTP %s', name, exc.code)
-            return None
+            # Not "absent": a 403 rate limit or a 5xx says nothing about
+            # whether the blob exists (see sync_backends.BackendError).
+            raise BackendError(f'Drive read {name}: HTTP {exc.code}') from exc
         except Exception as exc:
-            log.debug('Drive read(%s) failed: %s', name, exc)
-            return None
+            raise BackendError(f'Drive read {name}: {exc}') from exc
 
     def write_atomic(self, name: str, text: str) -> None:
         # Media PATCH replaces the content server-side in one operation —

@@ -49,16 +49,10 @@ class Config:
     APP_NAME = 'index.life'
     APP_VERSION = '3.1.0'
 
-    # Auto-open browser on startup
-    AUTO_OPEN_BROWSER = True
-
     # Backup
     DB_PATH = DATA_DIR / 'diary.db'
     BACKUP_DIR = DATA_DIR / 'backups'
     BACKUP_MAX_COUNT = 10
-
-    # Sync
-    SYNC_FOLDER = ''  # User sets this to a Dropbox/iCloud/Google Drive path
 
     # Server configuration
     HOST = '127.0.0.1'

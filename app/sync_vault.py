@@ -33,9 +33,8 @@ import base64
 import json
 import logging
 
-from app import db
-from app.models import SyncMeta
 from app import sync_crypto
+from app.meta import meta_get as _meta_get, meta_set as _meta_set, meta_del as _meta_del
 
 log = logging.getLogger(__name__)
 
@@ -48,27 +47,6 @@ _VK_KEY = 'sync_vault_key'                  # base64 of the 32-byte VK
 
 
 # ── device-local state (sync_meta — never synced) ────────────────────
-
-def _meta_get(key: str) -> str | None:
-    row = db.session.get(SyncMeta, key)
-    return row.value if row else None
-
-
-def _meta_set(key: str, value: str) -> None:
-    row = db.session.get(SyncMeta, key)
-    if row:
-        row.value = value
-    else:
-        db.session.add(SyncMeta(key=key, value=value))
-    db.session.commit()
-
-
-def _meta_del(key: str) -> None:
-    row = db.session.get(SyncMeta, key)
-    if row:
-        db.session.delete(row)
-        db.session.commit()
-
 
 def is_encryption_enabled() -> bool:
     return (_meta_get(_ENABLED_KEY) or 'false') == 'true'
@@ -150,6 +128,11 @@ def vault_exists(backend) -> bool | None:
 
 
 def load_vault(backend) -> dict | None:
+    """vault.json as a dict, or None when the folder has none.
+
+    A folder that could not be read raises (sync_backends.BackendError), so
+    "there is no vault" is never concluded from a failed request.
+    """
     text = backend.read(VAULT_FILENAME)
     if not text:
         return None
@@ -170,9 +153,15 @@ def enable_encryption(backend, passphrase: str) -> str:
     FileExistsError if a vault already exists in the folder — the caller
     should `unlock_with_passphrase` to join it instead of clobbering it.
     """
-    if vault_exists(backend):
+    present = vault_exists(backend)
+    if present:
         raise FileExistsError(
             'a vault already exists in this folder — unlock it instead')
+    if present is None:
+        # Could not look. Creating a vault now could overwrite one that is
+        # there, leaving every other device with a key the folder's
+        # vault.json no longer leads to.
+        raise FolderUnreachable()
     vault, vk, recovery = sync_crypto.create_vault(passphrase)
     backend.write_atomic(
         VAULT_FILENAME, json.dumps(vault, ensure_ascii=False, indent=2))
@@ -180,6 +169,11 @@ def enable_encryption(backend, passphrase: str) -> str:
     _meta_set(_ENABLED_KEY, 'true')
     log.info('Encrypted sync enabled (new vault created)')
     return recovery
+
+
+class FolderUnreachable(Exception):
+    """The sync folder could not be read, so nothing can be said about what
+    is in it. Raised instead of acting on a guess."""
 
 
 class StaleVault(Exception):
@@ -194,7 +188,11 @@ class StaleVault(Exception):
 
 
 def _unlock(backend, unwrap, how: str) -> bool:
-    vault = load_vault(backend)
+    try:
+        vault = load_vault(backend)
+    except Exception as exc:
+        log.warning('Encrypted sync: cannot read vault.json (%s)', exc)
+        raise FolderUnreachable() from exc
     if vault is None:
         raise ValueError('no vault.json in the sync folder')
     vk = unwrap(vault)
@@ -239,13 +237,18 @@ def check_passphrase(backend, passphrase: str) -> str:
     'stale'    — it opens vault.json, but the key there is a different one;
     'wrong'    — it does not open vault.json;
     'no_vault' — there is no vault.json to open;
-    'locked'   — this device holds no key to compare against.
+    'locked'   — this device holds no key to compare against;
+    'unreachable' — the folder could not be read, so there is no verdict.
     Reads only; changes nothing.
     """
     vk = get_vault_key()
     if vk is None:
         return 'locked'
-    vault = load_vault(backend)
+    try:
+        vault = load_vault(backend)
+    except Exception as exc:
+        log.warning('Encrypted sync: cannot read vault.json (%s)', exc)
+        return 'unreachable'
     if vault is None:
         return 'no_vault'
     try:
@@ -279,11 +282,14 @@ def reseal_vault(backend, passphrase: str, backup_dir=None) -> str:
     if key_opens_peers(backend, vk) is False:
         raise KeyNotShared()
 
-    old = None
+    # A vault that is there but cannot be read is not the same as no vault:
+    # going on would replace it with no copy kept. Stop, and let the user
+    # retry when the folder answers.
     try:
         old = backend.read(VAULT_FILENAME)
     except Exception as exc:
         log.warning('reseal: could not read the old vault.json (%s)', exc)
+        raise FolderUnreachable() from exc
     if old and backup_dir:
         from datetime import datetime
         from pathlib import Path
@@ -377,7 +383,12 @@ def key_opens_peers(backend, vk: bytes) -> bool | None:
         # second on Drive. The header check below still catches a renamed one.
         if own and name == f'device_{own}.json':
             continue
-        blob = backend.read(name)
+        try:
+            blob = backend.read(name)
+        except Exception as exc:
+            # Could not fetch it, so it neither proves nor disproves the key.
+            log.debug('vault: cannot read %s to verify the key (%s)', name, exc)
+            continue
         if not blob:
             continue
         try:

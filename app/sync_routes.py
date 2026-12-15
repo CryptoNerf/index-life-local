@@ -174,6 +174,9 @@ def encryption_enable():
         # A vault already exists in this folder — join it, don't clobber it.
         flash(t('sync.enc_exists_flash'), 'error')
         return redirect(url_for('sync.sync_page'))
+    except sync_vault.FolderUnreachable:
+        flash(t('sync.folder_unreachable'), 'error')
+        return redirect(url_for('sync.sync_page'))
     except Exception as e:
         flash(f'{e}', 'error')
         return redirect(url_for('sync.sync_page'))
@@ -208,6 +211,10 @@ def encryption_unlock():
         # The passphrase is right, the vault is not: its key is not the one
         # the other devices use. Pairing is the way in; see the flash.
         flash(t('sync.enc_stale'), 'error')
+        return redirect(url_for('sync.sync_page'))
+    except sync_vault.FolderUnreachable:
+        # Not a wrong passphrase: the folder did not answer.
+        flash(t('sync.folder_unreachable'), 'error')
         return redirect(url_for('sync.sync_page'))
     except ValueError:
         flash(t('sync.enc_no_vault'), 'error')
@@ -286,6 +293,9 @@ def encryption_reseal():
             backup_dir=current_app.config.get('BACKUP_DIR') or None)
     except sync_vault.KeyNotShared:
         flash(t('sync.vault_reseal_not_shared'), 'error')
+        return redirect(url_for('sync.sync_page'))
+    except sync_vault.FolderUnreachable:
+        flash(t('sync.folder_unreachable'), 'error')
         return redirect(url_for('sync.sync_page'))
     except Exception as e:
         current_app.logger.warning('vault reseal failed: %s', e)

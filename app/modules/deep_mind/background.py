@@ -131,21 +131,13 @@ def _now():
 # ── Debounce bookkeeping (persisted in sync_meta, survives restart) ─────────
 
 def _meta_get(key: str) -> str | None:
-    from app import db
-    from app.models import SyncMeta
-    row = db.session.get(SyncMeta, key)
-    return row.value if row else None
+    from app.meta import meta_get
+    return meta_get(key)
 
 
 def _meta_set(key: str, value: str) -> None:
-    from app import db
-    from app.models import SyncMeta
-    row = db.session.get(SyncMeta, key)
-    if row:
-        row.value = value
-    else:
-        db.session.add(SyncMeta(key=key, value=value))
-    db.session.commit()
+    from app.meta import meta_set
+    meta_set(key, value)
 
 
 def _should_auto_run() -> bool:

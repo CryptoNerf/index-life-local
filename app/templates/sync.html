@@ -262,10 +262,13 @@
                about pairing them — not about a snapshot that "failed". #}
             {% if sync_report.key_mismatch %}
               {{ t('sync.report_key_mismatch', count=sync_report.key_mismatch) }}
-            {% elif sync_report.errors and sync_report.errors > (sync_report.locked or 0) %}
-              {{ t('sync.report_errors', count=sync_report.errors) }}
+            {% elif sync_report.errors and sync_report.errors > (sync_report.locked or 0) + (sync_report.unreachable or 0) %}
+              {{ t('sync.report_errors', count=sync_report.errors - (sync_report.locked or 0) - (sync_report.unreachable or 0)) }}
               {% if sync_report.error_files %}(<code>{{ sync_report.error_files|join(', ') }}</code>){% endif %}
             {% endif %}
+            {# Listed but not downloadable: nothing is wrong with the file,
+               the next cycle tries again. #}
+            {% if sync_report.unreachable %}{{ t('sync.report_unreachable', count=sync_report.unreachable) }}{% endif %}
             {% if sync_report.push_ok == false %}{{ t('sync.report_push_failed') }}{% endif %}
             {{ t('sync.report_see_log') }}
           </div>

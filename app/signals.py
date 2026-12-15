@@ -25,7 +25,8 @@ from datetime import date as date_type, timedelta
 from urllib.parse import quote
 
 from app import db
-from app.models import MoodEntry, DailySignal, SyncMeta
+from app.models import MoodEntry, DailySignal
+from app.meta import meta_get as _meta_get, meta_set
 from app.timeutil import utcnow
 
 log = logging.getLogger(__name__)
@@ -437,17 +438,9 @@ def correlate_signal_with_mood(source: str, metric: str) -> dict:
 
 # ── Weather config (device-local, stored in sync_meta) ────────
 
-def _meta_get(key: str) -> str | None:
-    row = db.session.get(SyncMeta, key)
-    return row.value if row else None
-
-
 def _meta_set(key: str, value: str) -> None:
-    row = db.session.get(SyncMeta, key)
-    if row:
-        row.value = value
-    else:
-        db.session.add(SyncMeta(key=key, value=value))
+    """Stage a value; set_weather_config commits the whole change at once."""
+    meta_set(key, value, commit=False)
 
 
 def is_weather_enabled() -> bool:

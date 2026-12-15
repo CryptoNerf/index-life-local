@@ -57,6 +57,7 @@ from app.models import (
 )
 from app.sync_backends import make_backend
 from app import sync_crypto, sync_vault
+from app.meta import meta_get as _meta_get, meta_set as _meta_set, meta_del as _meta_del
 
 log = logging.getLogger(__name__)
 
@@ -77,28 +78,7 @@ _LOCK_TIMEOUT_S = 10.0
 SNAPSHOT_VERSION = 4
 
 
-# ── SyncMeta key/value helpers ────────────────────────────────
-
-def _meta_get(key: str) -> str | None:
-    row = db.session.get(SyncMeta, key)
-    return row.value if row else None
-
-
-def _meta_set(key: str, value: str) -> None:
-    row = db.session.get(SyncMeta, key)
-    if row:
-        row.value = value
-    else:
-        db.session.add(SyncMeta(key=key, value=value))
-    db.session.commit()
-
-
-def _meta_del(key: str) -> None:
-    row = db.session.get(SyncMeta, key)
-    if row:
-        db.session.delete(row)
-        db.session.commit()
-
+# ── Device identity ───────────────────────────────────────────
 
 def get_device_id() -> str | None:
     return _meta_get('device_id')
@@ -141,8 +121,20 @@ def set_sync_config(mode: str, folder: str = '', url: str = '',
 
 
 def _reset_change_detection() -> None:
-    """Forget all peer-blob hashes and the last-push hash."""
-    rows = SyncMeta.query.filter(SyncMeta.key.like('peer_hash:%')).all()
+    """Forget everything remembered about the previous target's blobs: the
+    content hashes, the listing tags and the remembered failures, plus the
+    last-push hash.
+
+    The tags and failures arrived later than the hashes and were left out of
+    this reset. A tag is whatever the storage calls a version — on some
+    WebDAV servers little more than a size and a time — so one carried over
+    to a different server could match a blob that was never merged, and that
+    device would be skipped without a download.
+    """
+    rows = SyncMeta.query.filter(
+        SyncMeta.key.like('peer_hash:%')
+        | SyncMeta.key.like('peer_tag:%')
+        | SyncMeta.key.like('peer_fail:%')).all()
     for row in rows:
         db.session.delete(row)
     lp = db.session.get(SyncMeta, 'last_push_hash')
@@ -234,6 +226,12 @@ def _record_sync_report(stats: dict, push_ok: bool) -> None:
         'errors': stats.get('errors', 0),
         'error_files': (stats.get('error_files') or [])[:5],
         'locked': stats.get('locked', 0),
+        # The page words these two differently from a generic failure: a key
+        # mismatch is fixed by pairing, an unreachable blob by waiting.
+        # key_mismatch was counted but never stored, so its message on the
+        # sync page could not appear.
+        'key_mismatch': stats.get('key_mismatch', 0),
+        'unreachable': stats.get('unreachable', 0),
         'push_ok': push_ok,
     }
     _meta_set('last_sync_report', json.dumps(report, ensure_ascii=False))
@@ -766,7 +764,7 @@ def pull_peers(backend, names: list[str] | None = None,
         'files': 0, 'inserted': 0, 'updated': 0, 'conflicts': 0,
         'chat_inserted': 0, 'skipped_invalid': 0, 'errors': 0,
         'error_files': [], 'peers_unchanged': 0, 'locked': 0,
-        'key_mismatch': 0}
+        'key_mismatch': 0, 'unreachable': 0}
 
     def _record_error(name: str):
         total['errors'] += 1
@@ -809,9 +807,19 @@ def pull_peers(backend, names: list[str] | None = None,
             if tag:
                 _meta_set(f'peer_fail:{name}', f'{tag}|{key_fp}|{kind}')
 
-        text = backend.read(name)
-        if text is None:
+        try:
+            text = backend.read(name)
+        except Exception as exc:
+            # Listed a moment ago, and now it cannot be fetched: that
+            # device's changes did not arrive this cycle, and the report has
+            # to say so. Nothing is remembered about the failure — it says
+            # nothing about the blob, so the next cycle simply tries again.
+            log.warning('Sync: could not download %s: %s', name, exc)
+            _record_error(name)
+            total['unreachable'] += 1
             continue
+        if text is None:
+            continue                            # removed since the listing
         digest = hashlib.sha256(text.encode('utf-8')).hexdigest()
         if not ignore_hashes and _meta_get(f'peer_hash:{name}') == digest:
             total['peers_unchanged'] += 1
@@ -1196,13 +1204,16 @@ def list_peer_devices(backend) -> list[dict]:
     for name in backend.list_files():
         if not (name.startswith('device_') and name.endswith('.json')):
             continue
-        text = backend.read(name)
-        if text is None:
-            continue
         try:
+            text = backend.read(name)
+            if text is None:
+                continue                        # removed since the listing
             obj = json.loads(text)
-        except (json.JSONDecodeError, ValueError):
-            devices.append({'file': name, 'device_id': None,
+        except Exception as exc:
+            # Present but not downloadable, or not JSON: the device is in
+            # the folder, and the panel should show it rather than hide it.
+            log.debug('Sync: device blob %s is unreadable: %s', name, exc)
+            devices.append({'file': name, 'device_id': None, 'name': None,
                             'written_at': None, 'encrypted': False,
                             'is_self': False, 'unreadable': True})
             continue
