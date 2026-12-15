@@ -111,6 +111,144 @@ def _wait_for_flask(url: str, timeout: float = 15.0) -> bool:
     return False
 
 
+# ── One running copy ──────────────────────────────────────────
+#
+# The port is fixed (Config.PORT), so two copies cannot both serve. Before
+# this check a second launch still ran the whole startup — migrations, the
+# backup, its own sync and backfill threads against the same diary.db — then
+# failed to bind, found the FIRST copy answering on the port, and opened its
+# window on that. Two processes then synced one database, and the second
+# window died with the first.
+
+def _port_answers(port: int, timeout: float = 0.5) -> bool:
+    """Something is listening on 127.0.0.1:port.
+
+    A connect, not a trial bind: on Windows SO_REUSEADDR lets a second
+    listener bind a port that is in use, and elsewhere a port just released
+    refuses a bind for a while, so binding answers the wrong question both
+    ways.
+    """
+    import socket
+    try:
+        with socket.create_connection(('127.0.0.1', port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def _running_instance(server_url: str, timeout: float = 2.0) -> dict | None:
+    """What /_instance says on this port, or None if it is not index.life
+    (or an index.life from before the endpoint existed)."""
+    import json
+    import urllib.request
+    try:
+        with urllib.request.urlopen(server_url + '/_instance',
+                                    timeout=timeout) as resp:
+            info = json.loads(resp.read().decode('utf-8'))
+    except Exception:
+        return None
+    if isinstance(info, dict) and info.get('app') == 'index.life':
+        return info
+    return None
+
+
+def _ask_to_focus(server_url: str) -> bool:
+    """Ask the running copy to bring its window forward. True if it did."""
+    import json
+    import urllib.request
+    try:
+        req = urllib.request.Request(server_url + '/_instance/focus',
+                                     data=b'', method='POST')
+        with urllib.request.urlopen(req, timeout=3) as resp:
+            return bool(json.loads(resp.read().decode('utf-8')).get('focused'))
+    except Exception:
+        return False
+
+
+def _wait_until_free(port: int, timeout: float = 20.0) -> bool:
+    """Wait for a closing copy to let go of the port."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if not _port_answers(port, timeout=0.3):
+            return True
+        time.sleep(0.25)
+    return False
+
+
+def _port_owner(port: int, server_url: str) -> str:
+    """Who holds the port before we start:
+
+    'free'    — nobody; start normally.
+    'running' — another index.life; hand over to it and leave.
+    'foreign' — some other program; we cannot start, and must not open our
+                window on its pages.
+
+    A copy that is on its way out (the Modules page's Restart relaunches
+    while the old process is still pushing to the cloud) counts as free once
+    it has gone.
+    """
+    if not _port_answers(port):
+        return 'free'
+    info = _running_instance(server_url)
+    if info is None:
+        # Possibly a copy caught between binding and serving, or one that is
+        # already tearing down: give it a moment before calling it foreign.
+        time.sleep(1.0)
+        if not _port_answers(port):
+            return 'free'
+        info = _running_instance(server_url)
+        if info is None:
+            return 'foreign'
+    if info.get('shutting_down'):
+        return 'free' if _wait_until_free(port) else 'running'
+    return 'running'
+
+
+def _hand_over(server_url: str) -> None:
+    """Leave the stage to the copy that is already running."""
+    log = logging.getLogger(__name__)
+    if _ask_to_focus(server_url):
+        log.info('index.life is already running — brought its window forward')
+        print('\n  index.life is already running — switched to its window.\n')
+        return
+    # It has no native window to raise (it runs in a browser): open one more
+    # view of the same server instead.
+    log.info('index.life is already running — opening it in the browser')
+    print(f'\n  index.life is already running — opening {server_url}\n')
+    try:
+        import webbrowser
+        webbrowser.open(server_url)
+    except Exception:
+        pass
+
+
+def _port_busy_message(port: int) -> str:
+    return (f'Port {port} is in use by another program, so index.life cannot '
+            f'start. Close that program and open index.life again.\n\n'
+            f'Порт {port} занят другой программой, поэтому index.life не может '
+            f'запуститься. Закройте её и откройте index.life снова.')
+
+
+def _show_fatal(message: str) -> None:
+    """Say why we cannot start, in a window when there is no console."""
+    logging.getLogger(__name__).error(message)
+    print('\n[Error] ' + message + '\n')
+    if not getattr(sys, 'frozen', False):
+        return                      # a source run has the terminal
+    try:
+        import html
+        import webview  # type: ignore
+        body = html.escape(message).replace('\n', '<br>')
+        webview.create_window(
+            'index.life',
+            html=('<div style="font-family:sans-serif;padding:40px;'
+                  f'line-height:1.5">{body}</div>'),
+            width=560, height=320)
+        webview.start()
+    except Exception:
+        pass
+
+
 def _run_flask(app) -> None:
     """Run Flask server in a background daemon thread."""
     try:
@@ -234,11 +372,20 @@ def main():
     # of the .app stay clean (cannot fix the FIRST launch — see the docstring).
     _self_unquarantine()
 
-    flask_app = create_app()
-
     # Use 127.0.0.1 explicitly for the webview URL — WKWebView can stall
     # on DNS resolution of "localhost" on some macOS configurations.
     server_url = f'http://127.0.0.1:{Config.PORT}'
+
+    # Before anything touches the database: is a copy already running?
+    owner = _port_owner(Config.PORT, server_url)
+    if owner == 'running':
+        _hand_over(server_url)
+        return
+    if owner == 'foreign':
+        _show_fatal(_port_busy_message(Config.PORT))
+        sys.exit(1)
+
+    flask_app = create_app()
 
     # Start Flask in a background daemon thread so the main thread
     # is free for the macOS UI run-loop (required by WKWebView / AppKit).
@@ -246,9 +393,21 @@ def main():
     flask_thread.start()
 
     # Give Flask a moment to bind the port before opening the window.
-    if not _wait_for_flask(server_url):
+    if not _wait_for_flask(server_url + '/_instance'):
         print('\n[Error] Flask did not start within timeout — check logs.')
         sys.exit(1)
+
+    # Two launches a moment apart both saw a free port; only one bound it.
+    # If the copy answering is not this process, we lost that race: the
+    # other one is the app, and this one must not go on to open a window on
+    # its server while running sync threads of its own.
+    answering = _running_instance(server_url)
+    if answering is None or answering.get('pid') != os.getpid():
+        if answering is None:
+            _show_fatal(_port_busy_message(Config.PORT))
+            os._exit(1)
+        _hand_over(server_url)
+        os._exit(0)
 
     # --- Native window via pywebview (macOS WKWebView / Windows WebView2) ---
     try:
@@ -347,6 +506,9 @@ def main():
         # Same courtesy on Ctrl-C / SIGTERM as on a window close: a save made
         # a moment ago should still reach the cloud. Shorter budget — a
         # signal often means something is waiting on us.
+        # A relaunch that arrives while we are still pushing must wait for
+        # the port instead of handing over to a process that is leaving.
+        flask_app.config['SHUTTING_DOWN'] = True
         try:
             from app.sync import flush_pending_push
             flush_pending_push(timeout_s=4.0)
@@ -474,6 +636,7 @@ def main():
         so the wait is invisible, and it is bounded: if the cloud is slow or
         unreachable we quit anyway and the next launch pushes.
         """
+        flask_app.config['SHUTTING_DOWN'] = True
         try:
             from app.sync import flush_pending_push
             flush_pending_push(timeout_s=8.0)
@@ -485,6 +648,25 @@ def main():
     # Clean shutdown when user closes the window — avoids crash-prone
     # PyObjC cleanup on macOS. Only called on real user close, not errors.
     window.events.closing += _on_closing
+
+    def _focus_window() -> bool:
+        """Bring the window forward for a second launch (see /_instance/focus).
+
+        restore() un-minimises, show() un-hides; the brief on_top is what
+        actually raises it above other apps where the platform will not let
+        a background process take focus by asking.
+        """
+        try:
+            window.restore()
+            window.show()
+            window.on_top = True
+            window.on_top = False
+            return True
+        except Exception as exc:
+            logging.getLogger(__name__).warning('focus failed: %s', exc)
+            return False
+
+    flask_app.config['FOCUS_WINDOW'] = _focus_window
 
     start_kwargs = {}
     if sys.platform == 'win32':

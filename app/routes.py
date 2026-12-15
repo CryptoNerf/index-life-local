@@ -36,6 +36,39 @@ def profile_photo(filename):
     return send_from_directory(upload_dir, filename)
 
 
+# ── One running copy ──────────────────────────────────────────
+#
+# The port is fixed, so a second launch cannot serve anything: it would run
+# the migrations, the backup and its own sync threads against the same
+# diary.db, fail to bind, and then open its window on the first copy's
+# server. run.py asks here before it starts anything.
+
+@bp.route('/_instance')
+def instance_info():
+    """Who is answering on this port. Read by a second launch (run.py)."""
+    return jsonify({
+        'app': 'index.life',
+        'pid': os.getpid(),
+        'version': current_app.config.get('APP_VERSION'),
+        # True once the window is closing: the port is about to be free, so
+        # a relaunch (the Modules page's Restart) should wait, not give up.
+        'shutting_down': bool(current_app.config.get('SHUTTING_DOWN')),
+    })
+
+
+@bp.route('/_instance/focus', methods=['POST'])
+def instance_focus():
+    """Bring this copy's window forward — a second launch hands over to it."""
+    focus = current_app.config.get('FOCUS_WINDOW')
+    focused = False
+    if callable(focus):
+        try:
+            focused = bool(focus())
+        except Exception:
+            log.warning('Could not bring the window forward', exc_info=True)
+    return jsonify({'focused': focused})
+
+
 def allowed_file(filename, allowed_extensions):
     """Check if file extension is allowed"""
     return '.' in filename and \

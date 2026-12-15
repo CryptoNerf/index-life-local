@@ -759,8 +759,15 @@ def restart_app():
     """Restart the application to activate newly installed modules."""
     import signal
 
+    # The relaunched copy asks this one who holds the port (run.py,
+    # _port_owner). Said here, before the process starts leaving, so it
+    # waits for the port instead of handing over to a copy that is about
+    # to exit.
+    app_obj = current_app._get_current_object()
+
     def _do_restart():
         time.sleep(0.5)  # let the HTTP response reach the browser
+        app_obj.config['SHUTTING_DOWN'] = True
         frozen = getattr(sys, 'frozen', False)
         exe = Path(sys.executable).resolve()
 
@@ -775,8 +782,14 @@ def restart_app():
                 log.info('Restart: launching %s after 2s delay', app_path)
                 # Wait for us to die before relaunching — avoids port conflict
                 # on rebind.
+                # -n: a new copy even while this one is still exiting (it
+                # may be finishing a cloud push). Plain `open` would only
+                # activate the old process, which then exits — and nothing
+                # comes back. The path is passed as an argument, not pasted
+                # into the script, so a quote in it cannot break the command.
                 subprocess.Popen(
-                    ['bash', '-c', f'sleep 2 && open "{app_path}"'],
+                    ['bash', '-c', 'sleep 2 && open -n "$1"', 'restart',
+                     str(app_path)],
                     start_new_session=True,
                 )
             else:
