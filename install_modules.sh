@@ -61,7 +61,7 @@ install_python() {
     fi
   else
     echo "ERROR: Unsupported operating system"
-    echo "Please install Python 3.10+ manually (3.8+ supported)"
+    echo "Please install Python 3.12 manually (3.10 is the minimum)"
     return 1
   fi
 
@@ -75,19 +75,18 @@ install_python() {
   return 1
 }
 
+# The check sits inside `if`: under `set -e` a bare command that exits 1 ends
+# the script on the spot, so "too old, install a newer one" never ran. The
+# floor is 3.10 — the app itself does not import on anything older.
 python_ok=0
 if command -v python3 &> /dev/null; then
-  python3 - <<'PY'
-import sys
-sys.exit(0 if sys.version_info >= (3, 8) else 1)
-PY
-  if [ $? -eq 0 ]; then
+  if python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)'; then
     python_ok=1
   fi
 fi
 
 if [ $python_ok -ne 1 ]; then
-  echo "Python 3.10 is recommended to install modules (3.8+ supported)."
+  echo "Python 3.12 is recommended to install modules (3.10 is the minimum)."
   echo "Python not found or too old. Installing..."
   install_python
 fi

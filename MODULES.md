@@ -48,7 +48,7 @@ Common commands:
 
 ### Install (macOS Apple Silicon — M1/M2/M3/M4)
 
-**DMG users:** double-click `Install Modules.command` next to the app — it handles everything automatically.
+**DMG users:** install from the **Modules** page inside the app. It handles everything and shows the progress.
 
 **Source users:**
 
@@ -94,7 +94,7 @@ requirements above). On the CPU alone a 9B model is very slow.
 ### Notes
 
 - If a module exists but dependencies are missing, the app skips it and logs a message.
-- Python 3.10 is recommended (3.8+ supported). The installer will auto-install Python if missing on Windows.
+- Python 3.12 is recommended: the ready-made builds are frozen with 3.12, and their modules environment must use the same minor version. Running from source works on 3.10 or newer. On Windows the installer downloads Python 3.12 if it is missing.
 
 ---
 
@@ -192,4 +192,4 @@ Apple Silicon и NVIDIA (см. требования выше). Только на
 ### Примечания
 
 - Если папка модуля есть, но зависимости не установлены, приложение пропустит модуль и выведет сообщение в лог.
-- Для установки модулей рекомендуется Python 3.10 (поддерживается 3.8+). В Windows установщик поставит Python автоматически, если его нет.
+- Рекомендуется Python 3.12: готовые сборки собраны на 3.12, и окружение модулей должно использовать ту же минорную версию. Из исходников приложение работает на 3.10 и новее. В Windows установщик сам скачает Python 3.12, если его нет.

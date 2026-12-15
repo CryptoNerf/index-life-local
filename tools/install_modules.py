@@ -404,8 +404,11 @@ def download_file(url: str, dest: Path, description: str = "", max_retries: int 
             # transfers with no length, letting a truncated download pass
             # silently. A cross-check against HEAD's Content-Length catches
             # FAT32 4 GB limits and aborted connections.
+            # Exactly, not "within 1%": one percent of the model is 57 MB,
+            # and a file that much short was accepted, kept, and then failed
+            # to load with nothing pointing back at the download.
             actual_size = tmp.stat().st_size
-            if expected_size and actual_size < expected_size * 0.99:
+            if expected_size and actual_size < expected_size:
                 raise IOError(
                     f"Incomplete download: got {actual_size:,} bytes, "
                     f"expected {expected_size:,} bytes. Often caused by "

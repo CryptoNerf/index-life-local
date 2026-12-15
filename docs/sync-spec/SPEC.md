@@ -1,10 +1,12 @@
 # index.life — Sync & Crypto Spec
 
 > **Source of truth** for the encrypted sync protocol. The Python desktop
-> implements it (`app/sync_crypto.py`, `app/sync.py`); future clients — a
-> libsodium.js **PWA** and a Flutter app — must implement it identically.
+> implements it (`app/sync_crypto.py`, `app/sync.py`), and so does the
+> libsodium.js **PWA** (`pwa/src/lib/crypto.js`, `sync.js`, `snapshot.js`);
+> any further client (a Flutter app) must implement it identically.
 > The fixtures in `fixtures/` are the contract: both stacks reproduce them
-> byte-for-byte (`tests/test_sync_crypto.py` does so on the Python side).
+> byte-for-byte (`tests/test_sync_crypto.py` on the Python side,
+> `pwa/test/crypto.test.js` on the JS side).
 >
 > Living doc. Versioned: changing any wire format = edit this spec + the
 > fixtures + every client in one change. Last updated: 2026-06-27.
@@ -18,7 +20,7 @@
 | §3 Metric registry | `metric-registry.json` (documents the live `daily_signals` sources) |
 | §4 Snapshot shape | **JSON Schema + conformance test** (`snapshot.schema.json`) |
 | §4 Merge rules | Documented + **shared golden merge fixtures** validated on both stacks (`fixtures/merge/`) |
-| Wiring crypto into the live sync path | **Not yet** — crypto ships standalone first (zero regression) |
+| Wiring crypto into the live sync path | **Shipped**: opt-in on the desktop (`app/sync_vault.py`, `app/sync.py`), mandatory in the PWA (`pwa/src/lib/sync.js`) |
 
 ---
 

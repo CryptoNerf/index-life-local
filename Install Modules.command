@@ -45,17 +45,29 @@ if [[ -z "$APP_PATH" ]]; then
 fi
 ok "Приложение: $APP_PATH"
 
-# Путь к внутренностям .app (PyInstaller bundle)
-APP_MACOS="$APP_PATH/Contents/MacOS"
-APP_INTERNAL="$APP_MACOS/_internal"
-INSTALL_SCRIPT="$APP_INTERNAL/tools/install_modules.py"
+# Установщик модулей внутри .app. PyInstaller 6 кладёт данные в
+# Contents/Frameworks (или Resources), более старые сборки — в MacOS/_internal.
+INSTALL_SCRIPT=""
+for candidate in \
+    "$APP_PATH/Contents/Frameworks/tools/install_modules.py" \
+    "$APP_PATH/Contents/Resources/tools/install_modules.py" \
+    "$APP_PATH/Contents/MacOS/_internal/tools/install_modules.py"; do
+    if [[ -f "$candidate" ]]; then
+        INSTALL_SCRIPT="$candidate"
+        break
+    fi
+done
 
-if [[ ! -f "$INSTALL_SCRIPT" ]]; then
+if [[ -z "$INSTALL_SCRIPT" ]]; then
     err "Файл установщика модулей не найден внутри .app.\nПоврежденное или устаревшее приложение."
 fi
 
-# modules_venv создаётся рядом с исполняемым файлом приложения
-MODULES_VENV="$APP_MACOS/modules_venv"
+# modules_venv лежит там же, где приложение его ищет: в папке данных
+# (см. paths.py, user_data_dir). Раньше он создавался внутри .app, куда
+# приложение не заглядывает, поэтому установленные модули не появлялись.
+DATA_DIR="$HOME/Library/Application Support/index.life"
+mkdir -p "$DATA_DIR"
+MODULES_VENV="$DATA_DIR/modules_venv"
 
 # ── 2. Архитектура ────────────────────────────────────────────────────────────
 echo -e "${BOLD}[2/6] Проверка системы...${NC}"
@@ -97,14 +109,17 @@ if [[ -f /opt/homebrew/bin/brew ]]; then
     eval "$(/opt/homebrew/bin/brew shellenv)"
 fi
 
+# Именно 3.12: приложение собрано на Python 3.12, а модули с собранными
+# расширениями (llama-cpp, torch, numpy) загружаются только в окружении той
+# же минорной версии. Окружение на 3.13 приложение отвергает как
+# «модули нужно переустановить».
 PYTHON=""
 for candidate in \
     /opt/homebrew/bin/python3.12 \
-    /opt/homebrew/bin/python3.13 \
-    /opt/homebrew/bin/python3 \
+    /usr/local/bin/python3.12 \
     python3.12 python3; do
     if command -v "$candidate" &>/dev/null; then
-        if "$candidate" -c "import sys; sys.exit(0 if sys.version_info>=(3,10) else 1)" 2>/dev/null; then
+        if "$candidate" -c "import sys; sys.exit(0 if sys.version_info[:2]==(3,12) else 1)" 2>/dev/null; then
             PYTHON=$(command -v "$candidate")
             break
         fi
@@ -112,7 +127,7 @@ for candidate in \
 done
 
 if [[ -z "$PYTHON" ]]; then
-    info "Python 3.10+ не найден. Устанавливаем через Homebrew..."
+    info "Python 3.12 не найден. Устанавливаем через Homebrew..."
     if ! command -v brew &>/dev/null; then
         info "Устанавливаем Homebrew..."
         /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
@@ -129,7 +144,7 @@ echo -e "${BOLD}[5/6] Настройка окружения модулей...${N
 if [[ -d "$MODULES_VENV" ]]; then
     ok "Окружение модулей уже существует — переиспользуем"
 else
-    info "Создаём modules_venv внутри приложения..."
+    info "Создаём modules_venv в папке данных приложения..."
     "$PYTHON" -m venv "$MODULES_VENV"
     ok "modules_venv создан: $MODULES_VENV"
 fi
