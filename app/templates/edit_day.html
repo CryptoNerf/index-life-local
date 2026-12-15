@@ -69,10 +69,10 @@
       <div class="cubes-row" id="rating-cubes">
         {% for i in range(1, 11) %}
           {% set sym = cz_cube_symbols.get(i) if cz_cube_symbols else none %}
-          <span class="cube{% if entry and entry.rating >= i %} filled r{{ entry.rating }}{% endif %}{% if sym %} has-sym{% endif %}" data-value="{{ i }}">{% if sym %}<span class="cube-sym{% if sym|length >= 3 %} long{% endif %}">{{ sym }}</span>{% endif %}</span>
+          <span class="cube{% if rating and rating >= i %} filled r{{ rating }}{% endif %}{% if sym %} has-sym{% endif %}" data-value="{{ i }}">{% if sym %}<span class="cube-sym{% if sym|length >= 3 %} long{% endif %}">{{ sym }}</span>{% endif %}</span>
         {% endfor %}
       </div>
-      <input type="hidden" name="rating" id="rating-input" value="{{ entry.rating if entry else '' }}">
+      <input type="hidden" name="rating" id="rating-input" value="{{ rating if rating else '' }}">
       <p class="comment-label">{{ t('edit_day.comment_label') }}</p>
       <div class="textarea-block">
         <!-- Formatting toolbar -->
@@ -234,8 +234,13 @@
     // saving, then writing the same day on the phone, used to bring the old
     // draft back over the phone's newer text, and Save then overwrote it.
     const ENTRY_UPDATED_MS = {{ entry_updated_ms|tojson }};   // null: no saved entry
+    // The save just failed: the form holds what was submitted, and the
+    // draft was dropped when the form went. Put it back before anything
+    // else, so closing the window now does not lose the text.
+    const UNSAVED = {{ (unsaved or false)|tojson }};
     const initialContent = noteTextarea.value;
-    const draft = loadDraft();
+    if (UNSAVED) saveDraft(initialContent);
+    const draft = UNSAVED ? null : loadDraft();
     let contentToLoad = initialContent;
 
     if (draft && draft.content) {

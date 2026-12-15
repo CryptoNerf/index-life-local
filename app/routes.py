@@ -298,6 +298,9 @@ def edit_day(day):
     # Get existing entry or None
     entry = MoodEntry.query.filter_by(date=day_date).first()
     is_new = entry is None
+    # What the user submitted when the save failed — shown again below so a
+    # busy database does not cost them the text they just wrote.
+    unsaved = None
 
     if request.method == 'POST':
         rating = request.form.get('rating', type=int)
@@ -374,6 +377,14 @@ def edit_day(day):
 
         if not saved:
             flash(t('flash.entry_save_error', err=last_exc), 'error')
+            # The page is about to be rendered again. It used to show what
+            # the database holds — the old text — while the browser had
+            # already dropped its draft on submit, so the note just written
+            # was gone from both places. Show what was submitted instead,
+            # and look the stored entry up afresh: after the rollback the
+            # object in hand may be one that never reached the database.
+            unsaved = {'note': note, 'rating': rating}
+            entry = MoodEntry.query.filter_by(date=day_date).first()
         else:
             # Trigger background processing if assistant module is active
             from flask import current_app
@@ -430,6 +441,9 @@ def edit_day(day):
     # <span style="…"> wrappers that plain Markdown has no use for. Load them
     # cleaned, so the markup is gone the next time the day is saved.
     note = plain_text(display_entry.note) if display_entry else ''
+    shown_rating = display_entry.rating if display_entry else None
+    if unsaved is not None:
+        note, shown_rating = unsaved['note'], unsaved['rating']
     # When the saved version was last written (epoch ms, UTC), so the page can
     # tell an unsaved draft that is newer than it from one that is older. A
     # tombstone counts too: a deletion on another device outdates a draft
@@ -441,6 +455,10 @@ def edit_day(day):
                          day=day_date,
                          entry=display_entry,
                          note=note,
+                         rating=shown_rating,
+                         # True when the form holds text the database does
+                         # not: the page then keeps it as a draft at once.
+                         unsaved=unsaved is not None,
                          entry_updated_ms=entry_updated_ms,
                          is_new=display_entry is None,
                          current_year=date.today().year)

@@ -45,6 +45,27 @@ out = {
     'deleted': c.get('/day/2026-09-22').get_data(as_text=True),
     'years': {y: c.get('/mood_grid/%d' % y).status_code for y in (10000, 99999, 0)},
 }
+
+# A save the database refuses: every commit says "locked".
+import time
+from sqlalchemy.exc import OperationalError
+real_commit, real_sleep = db.session.commit, time.sleep
+def locked():
+    raise OperationalError('COMMIT', {}, Exception('database is locked'))
+time.sleep = lambda *_: None
+db.session.commit = locked
+try:
+    failed = c.post('/day/2026-09-20', data={'rating': '3', 'note': 'новый текст дня'})
+    failed_new = c.post('/day/2026-09-25', data={'rating': '9', 'note': 'ещё не было'})
+finally:
+    db.session.commit, time.sleep = real_commit, real_sleep
+out['failed_status'] = failed.status_code
+out['failed'] = failed.get_data(as_text=True)
+out['failed_new'] = failed_new.get_data(as_text=True)
+with application.app_context():
+    kept = MoodEntry.query.filter_by(date=date(2026, 9, 20)).first()
+    out['stored_after_failure'] = [kept.note, kept.rating]
+    out['new_day_stored'] = MoodEntry.query.filter_by(date=date(2026, 9, 25)).count()
 print(json.dumps(out))
 """
 
@@ -95,3 +116,39 @@ def test_a_refused_save_does_not_throw_the_draft_away(pages):
 
 def test_an_impossible_year_redirects_instead_of_failing(pages):
     assert set(pages['years'].values()) == {302}, pages['years']
+
+
+# ── a save the database refuses ───────────────────────────────────────
+
+def _textarea(body: str) -> str:
+    m = re.search(r'<textarea name="note"[^>]*>(.*?)</textarea>', body, re.S)
+    assert m
+    return m.group(1)
+
+
+def _rating_input(body: str) -> str:
+    m = re.search(r'id="rating-input" value="([^"]*)"', body)
+    assert m
+    return m.group(1)
+
+
+def test_a_failed_save_shows_what_was_written_not_what_is_stored(pages):
+    """The page used to come back with the old text while the browser had
+    already dropped its draft on submit: the new text was in neither place."""
+    assert pages['failed_status'] == 200
+    assert pages['stored_after_failure'] == ['текст', 7], 'the save did not fail'
+    assert _textarea(pages['failed']) == 'новый текст дня'
+    assert _rating_input(pages['failed']) == '3'
+
+
+def test_a_failed_save_puts_the_text_back_into_the_draft(pages):
+    assert 'const UNSAVED = true;' in pages['failed']
+    assert 'const UNSAVED = false;' in pages['saved']
+
+
+def test_a_failed_first_save_of_a_day_offers_nothing_to_delete(pages):
+    body = pages['failed_new']
+    assert pages['new_day_stored'] == 0
+    assert _textarea(body) == 'ещё не было' and _rating_input(body) == '9'
+    # No entry exists, so the delete form must not be on the page.
+    assert '/day/2026-09-25/delete' not in body
