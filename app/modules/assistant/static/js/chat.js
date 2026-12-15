@@ -190,6 +190,9 @@
   function formatReindexStatus(reindex) {
     if (!reindex) return '';
     if (!reindex.running && !reindex.phase) return '';
+    // The server keeps the last phase until the app restarts; "reindex done"
+    // is said once by pollStatus and then is no longer news.
+    if (!reindex.running && reindex.phase === 'done') return '';
     var phase = reindex.phase || 'reindex';
     var label = phase.replace(/_/g, ' ');
     var current = reindex.current || 0;
@@ -242,7 +245,11 @@
           if (reindexLabel) {
             parts.push(reindexLabel);
           }
-          var syncLabel = formatSyncStatus(data.sync);
+          // A sync that finished cleanly is shown by pollSyncStatus while it
+          // is news; here it would sit in the status line for the rest of
+          // the session ("sync: all entries processed"). Errors stay.
+          var syncDone = data.sync && !data.sync.running && data.sync.phase === 'done';
+          var syncLabel = syncDone ? '' : formatSyncStatus(data.sync);
           if (syncLabel) {
             parts.push(syncLabel);
           }
@@ -446,6 +453,8 @@
    * Convert raw text with <think>...</think> to HTML with collapsible details.
    */
   function renderThinkBlocks(text) {
+    // The titles are translated; the page passed them and they were never read.
+    var I18N_THINK = window.CHAT_I18N || {};
     var result = '';
     var normalized = text || '';
     if (normalized.indexOf('<think>') === -1 && normalized.indexOf('</think>') !== -1) {
@@ -467,14 +476,14 @@
       if (closeIdx !== -1) {
         // Complete think block
         var thinkContent = collapseBlankLines(afterOpen.substring(0, closeIdx));
-        result += '<details class="think-block" data-think-index="' + thinkIndex + '"><summary>thought process</summary><div class="think-content">' +
+        result += '<details class="think-block" data-think-index="' + thinkIndex + '"><summary>' + escapeHtml(I18N_THINK.thoughtProcess || 'thought process') + '</summary><div class="think-content">' +
           renderMarkdown(thinkContent) + '</div></details>';
         remaining = afterOpen.substring(closeIdx + 8);
         thinkIndex += 1;
       } else {
         // Unclosed think block (still streaming) — hide content for now
         var thinkContent = collapseBlankLines(afterOpen);
-        result += '<details class="think-block think-streaming" data-think-index="' + thinkIndex + '"><summary>thinking...</summary><div class="think-content">' +
+        result += '<details class="think-block think-streaming" data-think-index="' + thinkIndex + '"><summary>' + escapeHtml(I18N_THINK.thinking || 'thinking...') + '</summary><div class="think-content">' +
           renderMarkdown(thinkContent) + '</div></details>';
         remaining = '';
         thinkIndex += 1;
@@ -519,20 +528,45 @@
     markdownLib = window.marked;
     var renderer = new markdownLib.Renderer();
 
+    // marked 13+ hands a renderer one TOKEN object, not the old positional
+    // (href, title, text). The bundled library is v17, and these overrides
+    // were still written for the old form: a link in a reply came out as
+    // "undefined", raw HTML as "[object Object]". Both forms are read here,
+    // so the file keeps working whichever marked build sits beside it.
+    function inlineText(self, token) {
+      if (self && self.parser && token.tokens) {
+        return self.parser.parseInline(token.tokens);
+      }
+      return escapeHtml(token.text || '');
+    }
+
     renderer.html = function (html) {
-      return escapeHtml(html);
+      var raw = (html && typeof html === 'object') ? (html.raw || html.text || '') : html;
+      return escapeHtml(raw || '');
     };
 
     renderer.link = function (href, title, text) {
+      if (href && typeof href === 'object') {
+        var token = href;
+        href = token.href;
+        title = token.title;
+        text = inlineText(this, token);
+      }
       var safeHref = sanitizeUrl(href);
       if (!safeHref) {
-        return text;
+        return text || '';
       }
       var titleAttr = title ? ' title="' + escapeHtml(title) + '"' : '';
-      return '<a href="' + escapeHtml(safeHref) + '"' + titleAttr + ' rel="noopener noreferrer" target="_blank">' + text + '</a>';
+      return '<a href="' + escapeHtml(safeHref) + '"' + titleAttr + ' rel="noopener noreferrer" target="_blank">' + (text || '') + '</a>';
     };
 
     renderer.image = function (href, title, text) {
+      if (href && typeof href === 'object') {
+        var token = href;
+        href = token.href;
+        title = token.title;
+        text = token.text;
+      }
       var safeHref = sanitizeUrl(href);
       if (!safeHref) {
         return escapeHtml(text || '');
@@ -545,8 +579,6 @@
     markdownLib.setOptions({
       gfm: true,
       breaks: true,
-      headerIds: false,
-      mangle: false,
       renderer: renderer
     });
   }
@@ -615,10 +647,16 @@
     var fullText = '';
     var loadingHintInterval = null;
     var dotCount = 0;
+    // Once the reply has ended or failed, nothing may repaint the bubble
+    // with "preparing…": a status poll still in flight when the error
+    // arrived used to land afterwards and replace the error with a hint
+    // that then stayed there for good.
+    var finished = false;
+    var errorShown = false;
 
     // Always show a waiting indicator until the first token arrives
     function showWaitingHint(text) {
-      if (!fullText) {
+      if (!fullText && !finished && !errorShown) {
         assistantDiv.innerHTML = '<span class="chat-waiting-hint">' + text + '</span>';
         scrollIfPinned();
       }
@@ -765,6 +803,7 @@
                   scrollIfPinned();
                 }
                 if (data.error) {
+                  errorShown = true;
                   assistantDiv.textContent = data.error;
                   assistantDiv.classList.add('chat-bubble-error');
                 }
@@ -781,6 +820,7 @@
       })
       .catch(function (err) {
         if (!fullText) {
+          errorShown = true;
           assistantDiv.textContent = (window.CHAT_I18N && window.CHAT_I18N.connectionError) || 'Connection error. Check whether the model is loaded.';
           assistantDiv.classList.add('chat-bubble-error');
         }
@@ -792,12 +832,15 @@
         clearInterval(loadingHintInterval);
         loadingHintInterval = null;
       }
+      finished = true;
       isStreaming = false;
       sendBtn.disabled = false;
-      sendBtn.textContent = 'Send';
-      llmReady = true;
-      // Final render to ensure closed think blocks
-      if (fullText) {
+      sendBtn.textContent = (window.CHAT_I18N && window.CHAT_I18N.send) || 'Send';
+      // A failed reply says nothing about the model being loaded.
+      if (!errorShown) llmReady = true;
+      // Final render to ensure closed think blocks — unless the bubble is
+      // showing an error, which the re-render would wipe.
+      if (fullText && !errorShown) {
         if (assistantDiv.dataset) {
           delete assistantDiv.dataset.continuation;
         }

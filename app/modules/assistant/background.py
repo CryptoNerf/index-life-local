@@ -292,7 +292,7 @@ def _run_extraction(app, entry_ids: list, extract_fn, label: str,
                 llm = _get_llm()
             except Exception as e:
                 log.error(f'{label}: cannot load LLM: {e}')
-                return
+                return done
 
         total = len(entry_ids)
         processed = 0
@@ -370,7 +370,11 @@ def _reextract_people(app):
             EntryIndexMark.query.filter_by(kind='people').delete()
             db.session.commit()
             log.info('Cleared EntryPerson for re-extraction')
+            # Live days only: a deleted day keeps its text (the deletion has
+            # to travel to the other devices), and extracting from it would
+            # put its people and activities back on the charts.
             entries = MoodEntry.query.filter(
+                MoodEntry.deleted == False,  # noqa: E712
                 MoodEntry.note.isnot(None), MoodEntry.note != ''
             ).order_by(MoodEntry.date).all()
             entry_ids = [e.id for e in entries]
@@ -406,7 +410,11 @@ def _reextract_activities(app):
             EntryIndexMark.query.filter_by(kind='activities').delete()
             db.session.commit()
             log.info('Cleared EntryActivity for re-extraction')
+            # Live days only: a deleted day keeps its text (the deletion has
+            # to travel to the other devices), and extracting from it would
+            # put its people and activities back on the charts.
             entries = MoodEntry.query.filter(
+                MoodEntry.deleted == False,  # noqa: E712
                 MoodEntry.note.isnot(None), MoodEntry.note != ''
             ).order_by(MoodEntry.date).all()
             entry_ids = [e.id for e in entries]
@@ -740,9 +748,15 @@ def _reindex_all(app):
                 generate_month_summary, update_profile,
             )
             from .routes import _get_llm
-            from app.models import EntryEmbedding, EntrySummary, PeriodSummary, UserPsychProfile
+            from app.models import (EntryEmbedding, EntrySummary, PeriodSummary,
+                                    UserPsychProfile, EntryIndexMark)
 
-            total = MoodEntry.query.count()
+            # Live days only, here and below. A deleted day keeps its text so
+            # the deletion can reach the other devices; a rebuild that walked
+            # every row indexed that text all over again — back into search,
+            # the people and activity charts and the neural map.
+            live = MoodEntry.query.filter(MoodEntry.deleted == False)  # noqa: E712
+            total = live.count()
             log.info(f'Reindex started: {total} entries')
             _set_reindex_status(phase='starting', current=0, total=total, message='Reindex started')
 
@@ -752,6 +766,9 @@ def _reindex_all(app):
                 EntrySummary.query.delete()
                 EntryPerson.query.delete()
                 EntryActivity.query.delete()
+                # The marks say "extraction has looked at this entry"; with
+                # the rows gone they would be claims about nothing.
+                EntryIndexMark.query.delete()
                 PeriodSummary.query.delete()
                 UserPsychProfile.query.delete()
                 db.session.commit()
@@ -768,7 +785,7 @@ def _reindex_all(app):
             # on the 2nd entry. Plain int IDs are immune to that.
             entry_ids = [
                 row[0] for row in
-                MoodEntry.query.with_entities(MoodEntry.id)
+                live.with_entities(MoodEntry.id)
                 .order_by(MoodEntry.date).all()
             ]
 
@@ -824,6 +841,10 @@ def _reindex_all(app):
                     entry = db.session.get(MoodEntry, eid)
                     if entry is not None:
                         extract_people_mentions(entry, llm)
+                        # Marked as it finishes, like the backfill: without
+                        # it every day that names nobody was pending again at
+                        # the next launch and extracted a second time.
+                        _mark_indexed([eid], 'people')
                 except Exception as e:
                     try:
                         db.session.rollback()
@@ -844,6 +865,7 @@ def _reindex_all(app):
                     entry = db.session.get(MoodEntry, eid)
                     if entry is not None:
                         extract_activities(entry, llm)
+                        _mark_indexed([eid], 'activities')
                 except Exception as e:
                     try:
                         db.session.rollback()
@@ -859,7 +881,7 @@ def _reindex_all(app):
             # Phase 5: Monthly summaries
             months = sorted({
                 (d.year, d.month) for (d,) in
-                MoodEntry.query.with_entities(MoodEntry.date).all()
+                live.with_entities(MoodEntry.date).all()
             })
             _set_reindex_status(phase='monthly_summaries', current=0, total=len(months), message='Monthly summaries')
             for i, (year, month) in enumerate(months):

@@ -11,9 +11,6 @@ import logging
 import os
 import sys
 import platform
-import shutil
-import subprocess
-import ctypes
 import threading
 import time
 from pathlib import Path
@@ -572,69 +569,19 @@ def _gpu_ctx_candidates(base_ctx: int) -> list[int]:
 
 
 def _detect_total_ram_gb() -> float | None:
-    try:
-        if os.name == 'nt':
-            class MEMORYSTATUSEX(ctypes.Structure):
-                _fields_ = [
-                    ('dwLength', ctypes.c_ulong),
-                    ('dwMemoryLoad', ctypes.c_ulong),
-                    ('ullTotalPhys', ctypes.c_ulonglong),
-                    ('ullAvailPhys', ctypes.c_ulonglong),
-                    ('ullTotalPageFile', ctypes.c_ulonglong),
-                    ('ullAvailPageFile', ctypes.c_ulonglong),
-                    ('ullTotalVirtual', ctypes.c_ulonglong),
-                    ('ullAvailVirtual', ctypes.c_ulonglong),
-                    ('ullAvailExtendedVirtual', ctypes.c_ulonglong),
-                ]
-
-            stat = MEMORYSTATUSEX()
-            stat.dwLength = ctypes.sizeof(MEMORYSTATUSEX)
-            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):
-                return stat.ullTotalPhys / (1024 ** 3)
-            return None
-
-        # Unix / macOS
-        if hasattr(os, 'sysconf'):
-            page_size = os.sysconf('SC_PAGE_SIZE')
-            pages = os.sysconf('SC_PHYS_PAGES')
-            return (page_size * pages) / (1024 ** 3)
-    except Exception:
-        return None
-
-    # macOS fallback
-    try:
-        out = subprocess.check_output(['sysctl', '-n', 'hw.memsize'], text=True).strip()
-        if out.isdigit():
-            return int(out) / (1024 ** 3)
-    except Exception:
-        pass
-    return None
+    """Physical RAM in GB. One probe for the whole app (app/hardware.py):
+    the copy that lived here had drifted — its macOS fallback sat behind a
+    `return` and could never run."""
+    from app.hardware import _total_ram_gb
+    return _total_ram_gb()
 
 
 def _detect_nvidia_vram_gb() -> float | None:
-    smi = shutil.which('nvidia-smi')
-    if not smi:
-        return None
-    try:
-        out = subprocess.check_output(
-            [smi, '--query-gpu=memory.total', '--format=csv,noheader,nounits'],
-            stderr=subprocess.DEVNULL,
-            text=True,
-        )
-        values = []
-        for line in out.splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                values.append(int(line))
-            except ValueError:
-                continue
-        if not values:
-            return None
-        return max(values) / 1024.0
-    except Exception:
-        return None
+    """Largest NVIDIA GPU's memory in GB, or None. Shared with the Modules
+    page's hardware gate; that version carries the timeout this one lacked,
+    so a hung nvidia-smi can no longer stall the model load."""
+    from app.hardware import _nvidia_vram_gb
+    return _nvidia_vram_gb()
 
 
 def _auto_select_profile() -> str | None:
@@ -884,10 +831,36 @@ def _find_model_path() -> str | None:
             _search_dirs.insert(0, Path.home() / '.index-life' / 'models' / 'assistant')
     for model_dir in _search_dirs:
         if model_dir.exists():
-            gguf_files = list(model_dir.glob('*.gguf'))
-            if gguf_files:
-                return str(gguf_files[0])
+            chosen = _pick_model_file(model_dir.glob('*.gguf'))
+            if chosen is not None:
+                return str(chosen)
     return None
+
+
+# The model the installer downloads (tools/install_modules.py MODEL_FILENAME).
+_PREFERRED_MODEL = 'Qwen3.5-9B-Q4_K_M.gguf'
+
+
+def _pick_model_file(candidates):
+    """Which GGUF to load when a folder holds more than one.
+
+    The first name the directory listing happened to return used to win, and
+    that order is the filesystem's own: with an older model left beside the
+    current one, which of them answered depended on the disk. The current
+    model is preferred; failing that, the newest file.
+    """
+    files = [p for p in candidates if p.is_file()]
+    if not files:
+        return None
+
+    def rank(p):
+        try:
+            mtime = p.stat().st_mtime
+        except OSError:
+            mtime = 0.0
+        return (p.name != _PREFERRED_MODEL, -mtime, p.name)
+
+    return min(files, key=rank)
 
 
 def _prewarm_model_file(model_path: str | None = None) -> None:

@@ -69,7 +69,7 @@
 
     <div class="chat-input-area">
       <textarea id="chat-input" placeholder="{{ t('assistant.input_placeholder') }}" rows="2">{{ preload_message or '' }}</textarea>
-      <button id="chat-send-btn" type="button">Send</button>
+      <button id="chat-send-btn" type="button">{{ t('assistant.send') }}</button>
     </div>
   </div>
 
@@ -99,6 +99,7 @@
       preparing:        {{ t('assistant.preparing')|tojson }},
       generating:       {{ t('assistant.generating')|tojson }},
       continuation:     {{ t('assistant.continuation')|tojson }},
+      send:             {{ t('assistant.send')|tojson }},
       thoughtProcess:   {{ t('assistant.thought_process')|tojson }},
       thinking:         {{ t('assistant.thinking')|tojson }},
       fetchingData:     {{ t('assistant.fetching_data')|tojson }},

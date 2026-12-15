@@ -15,7 +15,8 @@
   "scripts": {
     "test:formatting": "node --test tests/formatting_utils.test.js",
     "test:dom": "node --test tests/formatting_dom.test.js",
-    "test:all": "node --test tests/formatting_utils.test.js tests/formatting_dom.test.js",
+    "test:chat": "node --test tests/chat_markdown.test.js",
+    "test:all": "node --test tests/formatting_utils.test.js tests/formatting_dom.test.js tests/chat_markdown.test.js",
     "build:tiptap": "esbuild tiptap-bundle-entry.js --bundle --outfile=app/static/js/tiptap-bundle.js --format=iife --global-name=TiptapBundle"
   }
 }

@@ -33,6 +33,7 @@ from app.note_text import plain_text
 from app.models import (
     MoodEntry, EntrySummary, PeriodSummary,
     EntryEmbedding, UserPsychProfile, ChatMessage, EntryPerson, EntryActivity,
+    EntryIndexMark,
 )
 from .prompts import (
     SUMMARY_PROMPT, PROFILE_PROMPT, MONTH_SUMMARY_PROMPT, PEOPLE_PROMPT,
@@ -386,6 +387,27 @@ def _get_llm_n_ctx(llm) -> int | None:
     return None
 
 
+def _fit_note(llm, note: str, template: str, max_out: int) -> str:
+    """A note trimmed so the prompt and the answer both fit the context.
+
+    A very long day (a few thousand words) used to overflow the window: the
+    model call raised before generating anything, the summary fell back to
+    the note's first 200 characters, and the people and activities of that
+    day came back empty — and were then recorded as "looked at, nothing
+    there". The start of the note is kept; a long entry cut short is still
+    indexed by most of what it says.
+    """
+    n_ctx = _get_llm_n_ctx(llm)
+    if not n_ctx or not note:
+        return note
+    # The prompt around the note, plus the chat template's own tokens.
+    overhead = _count_tokens(llm, template) + 64
+    budget = int(n_ctx) - max_out - overhead
+    if budget < 64:
+        return note
+    return truncate_to_tokens(llm, note, budget, keep='head')
+
+
 # ── Layer 2: Embeddings ─────────────────────────────────────────
 
 def update_embedding(entry: MoodEntry):
@@ -427,6 +449,8 @@ def update_embedding(entry: MoodEntry):
     _invalidate_embedding_cache()
 
 
+_EMBED_DIM = 384   # intfloat/multilingual-e5-small, float32
+
 _embedding_cache: tuple[list[int], np.ndarray] | None = None
 _embedding_cache_count: int = 0
 _embedding_cache_gen: int = -1
@@ -455,7 +479,11 @@ def _get_embedding_matrix() -> tuple[list[int], np.ndarray] | None:
             and _embedding_cache_count == current_count
             and _embedding_cache_gen == _embedding_gen):
         return _embedding_cache
-    all_embs = EntryEmbedding.query.all()
+    # Only whole vectors of this model's size: one truncated row made
+    # np.stack raise, and every semantic search after it failed the same
+    # way until the row was rewritten.
+    all_embs = [emb for emb in EntryEmbedding.query.all()
+                if emb.embedding and len(emb.embedding) == _EMBED_DIM * 4]
     if not all_embs:
         _embedding_cache = None
         _embedding_cache_count = 0
@@ -525,7 +553,7 @@ def generate_entry_summary(entry: MoodEntry, llm) -> EntrySummary | None:
         prompt = SUMMARY_PROMPT.format(
             date=entry_date.isoformat(),
             rating=entry_rating,
-            note=note,
+            note=_fit_note(llm, note, SUMMARY_PROMPT, 320),
         )
         try:
             from .routes import _llm_inference_lock
@@ -864,7 +892,11 @@ def extract_people_mentions(entry: MoodEntry, llm) -> list[EntryPerson]:
     # DELETE in its own short transaction, then release the connection before
     # the LLM call — otherwise SQLite holds the write lock for the entire
     # 5-30s LLM latency and concurrent writers hit "database is locked".
+    # The index mark goes with the rows: from here until the caller marks the
+    # entry again it is "not looked at", so a run that dies below leaves it
+    # pending for the next backfill instead of recorded as having nobody.
     EntryPerson.query.filter_by(entry_id=entry_id).delete()
+    EntryIndexMark.query.filter_by(entry_id=entry_id, kind='people').delete()
     db.session.commit()
     db.session.remove()  # release connection before LLM
 
@@ -874,7 +906,7 @@ def extract_people_mentions(entry: MoodEntry, llm) -> list[EntryPerson]:
     prompt = PEOPLE_PROMPT.format(
         date=entry_date.isoformat(),
         rating=entry_rating,
-        note=note,
+        note=_fit_note(llm, note, PEOPLE_PROMPT, 400),
     )
     try:
         from .routes import _llm_inference_lock
@@ -887,8 +919,11 @@ def extract_people_mentions(entry: MoodEntry, llm) -> list[EntryPerson]:
         response_text = result['choices'][0]['message']['content'].strip()
         mentions = _parse_people_response(response_text)
     except Exception as e:
+        # Raised, not swallowed: returning [] here looked to every caller
+        # like "the model found nobody", and the entry was marked as indexed
+        # with its previous mentions already deleted.
         log.warning(f'Failed to extract people from entry {entry_id}: {e}')
-        return []
+        raise
 
     objs = []
     for m in mentions:
@@ -956,8 +991,10 @@ def extract_activities(entry: MoodEntry, llm) -> list[EntryActivity]:
     note = plain_text(entry.note).strip()
 
     # See extract_people_mentions: commit DELETE then release connection before
-    # LLM call so the write lock isn't held during the multi-second LLM latency.
+    # LLM call so the write lock isn't held during the multi-second LLM latency,
+    # and drop the index mark so a failed run leaves the entry pending.
     EntryActivity.query.filter_by(entry_id=entry_id).delete()
+    EntryIndexMark.query.filter_by(entry_id=entry_id, kind='activities').delete()
     db.session.commit()
     db.session.remove()  # release connection before LLM
 
@@ -967,7 +1004,7 @@ def extract_activities(entry: MoodEntry, llm) -> list[EntryActivity]:
     prompt = ACTIVITIES_PROMPT.format(
         date=entry_date.isoformat(),
         rating=entry_rating,
-        note=note,
+        note=_fit_note(llm, note, ACTIVITIES_PROMPT, 200),
     )
     try:
         from .routes import _llm_inference_lock
@@ -980,8 +1017,9 @@ def extract_activities(entry: MoodEntry, llm) -> list[EntryActivity]:
         response_text = result['choices'][0]['message']['content'].strip()
         activities = _parse_activities_response(response_text)
     except Exception as e:
+        # See extract_people_mentions: a failed call is not an empty answer.
         log.warning(f'Failed to extract activities from entry {entry_id}: {e}')
-        return []
+        raise
 
     objs = []
     for a in activities:
@@ -1068,7 +1106,8 @@ def extract_entry_combined(entry: MoodEntry, llm) -> bool:
                   'themes': [], 'people': [], 'activities': []}
     else:
         prompt = COMBINED_EXTRACT_PROMPT.format(
-            date=entry_date.isoformat(), rating=entry_rating, note=note)
+            date=entry_date.isoformat(), rating=entry_rating,
+            note=_fit_note(llm, note, COMBINED_EXTRACT_PROMPT, 700))
         try:
             from .routes import _llm_inference_lock
             with _llm_inference_lock:

@@ -133,10 +133,30 @@ def _season(stem: str, qualifier: str, today: date) -> Period:
     return Period(start, min(end, today), 'season', label)
 
 
+def _year_back(d: date) -> date:
+    """The same day a year earlier; 29 February becomes the 28th."""
+    try:
+        return d.replace(year=d.year - 1)
+    except ValueError:
+        return date(d.year - 1, 2, 28)
+
+
 def parse_period(text: str, today: date) -> Period | None:
     """The period a question points at, or None.
 
-    Checked from the most specific form to the loosest, so "12 марта" is a
+    A question can name a span no calendar holds ("100000 лет назад",
+    "последние 99999999 дней"): the arithmetic then leaves the range of
+    `date` and raises. That is a question without a usable period, not a
+    reason for the whole reply to fail with a model error.
+    """
+    try:
+        return _parse_period(text, today)
+    except (ValueError, OverflowError):
+        return None
+
+
+def _parse_period(text: str, today: date) -> Period | None:
+    """Checked from the most specific form to the loosest, so "12 марта" is a
     day and not the month of March, and "с 5 по 12 марта" a range.
     """
     t = ' ' + (text or '').lower().replace('ё', 'е') + ' '
@@ -198,8 +218,7 @@ def parse_period(text: str, today: date) -> Period | None:
     # "год назад", "в это время год назад" — the same day a year back
     if re.search(r'\b(год назад|в прошлом году в эт\w* (же )?(врем|день|дат)'
                  r'|в эт\w* (же )?(день|дат\w*) (в )?прошл\w* год)', t):
-        d = today.replace(year=today.year - 1) if not (today.month == 2 and today.day == 29) \
-            else date(today.year - 1, 2, 28)
+        d = _year_back(today)
         return Period(d - timedelta(days=3), d + timedelta(days=3), 'anniversary',
                       f'около {d.isoformat()}')
 
@@ -357,9 +376,9 @@ def compare_pair(text: str, today: date) -> tuple[Period, Period] | None:
     p = found[0]
     if p.kind == 'anniversary':
         now = Period(today - timedelta(days=29), today, 'recent', 'последние 30 дн.')
-        a = now.start.replace(year=now.start.year - 1)
-        b = today.replace(year=today.year - 1) if not (today.month == 2 and today.day == 29) \
-            else date(today.year - 1, 2, 28)
+        # now.start is thirty days back and can itself be 29 February.
+        a = _year_back(now.start)
+        b = _year_back(today)
         return Period(a, b, 'range', f'{a.isoformat()} — {b.isoformat()}'), now
     return previous_period(p), p
 
