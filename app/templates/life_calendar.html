@@ -106,7 +106,10 @@
             {% for week in range(52) %}
               {% set idx = year * 52 + week %}
               <div class="life-cell
-                {%- if weeks_lived is not none and idx < weeks_lived %} lived
+                {#- Everything before this week's cell is lived. Compared
+                    with the cell index, not with the count of weeks lived:
+                    rows are birthdays, and a year is a little over 52 weeks. #}
+                {%- if current_week_index is not none and idx < current_week_index %} lived
                 {%- elif current_week_index is not none and idx == current_week_index %} current-week
                 {%- endif %}"></div>
             {% endfor %}

@@ -687,6 +687,39 @@ def what_is_index():
                          current_year=date.today().year)
 
 
+LIFE_YEARS = 80
+LIFE_WEEKS_PER_ROW = 52
+
+
+def _birthday_in(year: int, birthdate: date) -> date:
+    """The birthday in a given year; 29 February counts on the 28th in a
+    year that has no 29th."""
+    try:
+        return birthdate.replace(year=year)
+    except ValueError:
+        return date(year, 2, 28)
+
+
+def life_grid_position(birthdate: date, today: date) -> tuple[int, int]:
+    """(row, column) of today on the life-in-weeks grid.
+
+    A row is one year of age, from one birthday to the next, so the row is
+    the number of birthdays already passed and the column is the week since
+    the last one. Counting all weeks lived and cutting them into rows of 52
+    drifted: a year is 52 weeks and a day or two, so after 24 years the
+    grid was a month ahead of the birthdays, and a week before turning 24
+    the current week sat at the start of the 25th row.
+    """
+    age = today.year - birthdate.year
+    if today < _birthday_in(today.year, birthdate):
+        age -= 1
+    last_birthday = _birthday_in(birthdate.year + age, birthdate)
+    # A year has 52 weeks and one or two days: those last days belong to
+    # the row's last week, not to a 53rd column the grid does not have.
+    week = min((today - last_birthday).days // 7, LIFE_WEEKS_PER_ROW - 1)
+    return age, week
+
+
 @bp.route('/life')
 def life_calendar():
     """Life in weeks calendar page"""
@@ -700,8 +733,11 @@ def life_calendar():
         today = date.today()
         if birthdate <= today:
             days = (today - birthdate).days
+            # The real count, for the line under the grid.
             weeks_lived = days // 7
-            current_week_index = min(weeks_lived, 80 * 52 - 1)
+            age, week = life_grid_position(birthdate, today)
+            current_week_index = min(age * LIFE_WEEKS_PER_ROW + week,
+                                     LIFE_YEARS * LIFE_WEEKS_PER_ROW - 1)
 
     show_change_form = 'change' in request.args
 
