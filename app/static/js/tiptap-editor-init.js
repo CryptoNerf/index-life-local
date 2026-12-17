@@ -82,7 +82,42 @@ function initTiptapEditor(options) {
     },
   });
 
+  keepCaretNearCentre(editor);
   return editor;
+}
+
+/* ── Writing at eye level ──────────────────────────────────────────────
+   The box grows with the note, and ProseMirror only scrolled the caret
+   back into view once it touched the bottom edge of the window: a long
+   note was written on the last line of the screen. Its scroll props now
+   start scrolling once the caret passes the middle and leave it there.
+   Only typing and keyboard moves scroll (ProseMirror does not scroll on a
+   click), so reading back with the mouse stays put. The last line of the
+   note can reach the middle only if the page goes on below it, so the
+   page gets that room (body.note-writing::after) once the note is focused;
+   it stays after blur, so pressing Save does not make the page jump. */
+
+function keepCaretNearCentre(editor) {
+  const view = editor.view;
+  const apply = () => {
+    const below = Math.round(window.innerHeight * 0.45);
+    // What stays pinned at the top of the window (label and buttons).
+    const head = document.querySelector('.note-head, .formatting-toolbar');
+    const above = (head ? head.offsetHeight : 0) + 40;
+    view.setProps({
+      scrollThreshold: { top: above, bottom: below, left: 0, right: 0 },
+      scrollMargin: { top: above, bottom: below, left: 5, right: 5 },
+    });
+  };
+  apply();
+  window.addEventListener('resize', apply);
+  // Focus alone is not enough: a window that is not the active one types
+  // without a focus event. Key and input events come before ProseMirror
+  // scrolls for them, so the room is there for the first letter already.
+  const makeRoom = () => document.body.classList.add('note-writing');
+  editor.on('focus', makeRoom);
+  view.dom.addEventListener('keydown', makeRoom, true);
+  view.dom.addEventListener('beforeinput', makeRoom, true);
 }
 
 function getMarkdownFromEditor(editor) {

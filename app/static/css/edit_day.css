@@ -188,6 +188,17 @@ textarea {
   cursor: pointer;
 }
 
+/* Room below the page so the last line of a long note can be typed in the
+   middle of the window, not on its bottom edge (keepCaretNearCentre in
+   tiptap-editor-init.js). An ::after, not padding: body is 100% tall and
+   the note overflows it, so padding would sit under the first screen.
+   body is a flex column, so the room must not shrink away. */
+body.note-writing::after {
+  content: "";
+  display: block;
+  flex: 0 0 50vh;
+}
+
 /* ========== Formatting Toolbar ========== */
 .formatting-toolbar {
   display: flex;
@@ -197,11 +208,42 @@ textarea {
   border: 1px solid #222;
   flex-wrap: nowrap;
   justify-content: center;
-  /* The note box grows with the text; the buttons stay in reach while a
-     long note scrolls past. */
+}
+/* The note box grows with the text; its label and the buttons stay at the
+   top of the window while a long note scrolls past. Sticky as one block
+   (two sticky siblings would need the label's height hard-coded).
+   The note must not show through the label, yet a plain colour behind it
+   was a white band across a picture or gradient background. So the head
+   paints the page background itself: the page colour, and over it the
+   same layer as body::before (customization), pinned to the window with
+   background-attachment: fixed so it lines up with the page around it.
+   The layer reaches past the head by the blur radius and is cut off at
+   the head's edge, so a blurred background does not fade at the border. */
+.note-head {
   position: sticky;
   top: 0;
   z-index: 2;
+  padding-top: var(--il-inline);
+  background-color: var(--bg-color, #fff);
+  overflow: hidden;
+  isolation: isolate;
+}
+.note-head::before {
+  content: "";
+  position: absolute;
+  inset: calc(-3 * var(--bg-image-blur, 0px));
+  z-index: -1;
+  pointer-events: none;
+  background-image: var(--bg-image, none);
+  background-size: var(--bg-size, cover);
+  background-position: var(--bg-position, center);
+  background-repeat: var(--bg-repeat, no-repeat);
+  background-attachment: fixed;
+  filter: blur(var(--bg-image-blur, 0px));
+  opacity: var(--bg-image-opacity, 1);
+}
+.note-head .comment-label {
+  text-align: center;
 }
 .format-btn {
   background: #fff;

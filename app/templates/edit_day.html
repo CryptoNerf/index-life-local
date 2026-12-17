@@ -73,8 +73,11 @@
         {% endfor %}
       </div>
       <input type="hidden" name="rating" id="rating-input" value="{{ rating if rating else '' }}">
-      <p class="comment-label">{{ t('edit_day.comment_label') }}</p>
       <div class="textarea-block">
+        {# The label and the buttons stay at the top of the window together
+           while a long note scrolls under them (.note-head, edit_day.css). #}
+        <div class="note-head">
+        <p class="comment-label">{{ t('edit_day.comment_label') }}</p>
         <!-- Formatting toolbar -->
         <div class="formatting-toolbar">
           <button type="button" class="format-btn" data-format="bold" title="{{ t('edit_day.fmt_bold') }}">
@@ -113,6 +116,7 @@
           <button type="button" class="format-btn" data-format="hr" title="{{ t('edit_day.fmt_hr') }}">
             ―
           </button>
+        </div>
         </div>
         <!-- Hidden textarea for form submission -->
         <textarea name="note" id="note-textarea" class="note-textarea" rows="6" style="display: none;">{{ note }}</textarea>

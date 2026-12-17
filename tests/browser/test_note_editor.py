@@ -172,8 +172,92 @@ def test_the_box_grows_and_the_toolbar_stays_in_reach(editor):
     assert inner[0] <= inner[1] + 1, 'the note scrolls inside its own box'
     editor.b.js("window.scrollTo(0, document.body.scrollHeight / 2); true")
     time.sleep(0.2)
-    top = editor.b.js("document.querySelector('.formatting-toolbar').getBoundingClientRect().top")
-    assert -1 <= top <= 1, top
+    # The label and the buttons stay at the top together, and the note
+    # scrolls under them, not over them.
+    m = json.loads(editor.b.js("""JSON.stringify((() => {
+      const r = s => document.querySelector(s).getBoundingClientRect();
+      const label = r('.comment-label'), bar = r('.formatting-toolbar');
+      const under = document.elementFromPoint(label.left + label.width / 2,
+                                              label.top + label.height / 2);
+      return {head: r('.note-head').top, label: label.top, labelBottom: label.bottom,
+              bar: bar.top, covered: !under.closest('.note-head')}; })())"""))
+    assert -1 <= m['head'] <= 1, m
+    assert 0 <= m['label'] < m['labelBottom'] <= m['bar'] < 120, m
+    assert not m['covered'], m
+
+
+def test_the_pinned_label_shows_the_page_background(demo, browser):  # noqa: F811
+    """With a picture or gradient behind the page, the pinned label sits on
+    that same background (not on a white band), and the note still does
+    not show through it."""
+    import io
+    from PIL import Image
+    ed = Editor(browser, demo({'bg-type': 'gradient', 'bg-gradient-from': '#ff0000',
+                               'bg-gradient-to': '#0000ff', 'bg-gradient-angle': '180deg'}))
+    ed.load('\n\n'.join(f'Абзац номер {i}, довольно длинный, чтобы занять строку.'
+                         for i in range(40)))
+    ed.b.js("window.scrollTo(0, document.body.scrollHeight / 2); true")
+    time.sleep(0.3)
+    box = json.loads(ed.b.js("""JSON.stringify((() => {
+      const h = document.querySelector('.note-head').getBoundingClientRect();
+      const l = document.querySelector('.comment-label').getBoundingClientRect();
+      return {left: h.left, right: h.right, y: (l.top + l.bottom) / 2}; })())"""))
+    path = os.path.join(os.environ.get('TMPDIR', '/tmp'), f'pinned-label-{os.getpid()}.png')
+    ed.b.shot(path)
+    with open(path, 'rb') as f:
+        img = Image.open(io.BytesIO(f.read())).convert('RGB')
+    os.remove(path)
+    y = int(box['y'])
+    inside = img.getpixel((int(box['left']) + 6, y))       # in the head, left of the text
+    outside = img.getpixel((int(box['left']) - 6, y))      # the page next to it
+    assert inside != (255, 255, 255), inside
+    assert all(abs(a - b) <= 6 for a, b in zip(inside, outside)), (inside, outside)
+
+
+def _caret_y(editor):
+    """Where the caret is, as a share of the window height (0 top, 1 bottom)."""
+    return editor.b.js("""(() => { const v = tiptapEditor.view;
+      return v.coordsAtPos(v.state.selection.head).bottom / window.innerHeight; })()""")
+
+
+def _type(editor, text):
+    for ch in text:
+        if ch == '\n':
+            for kind in ('keyDown', 'keyUp'):
+                editor.b.cmd('Input.dispatchKeyEvent', type=kind, key='Enter', code='Enter',
+                             windowsVirtualKeyCode=13, **({'text': '\r'} if kind == 'keyDown' else {}))
+        else:
+            editor.b.cmd('Input.insertText', text=ch)
+    time.sleep(0.3)
+
+
+def test_a_long_note_is_written_in_the_middle_of_the_window(editor):
+    """Typing at the end of a long note keeps the caret near the middle of
+    the window, not on its bottom edge, down to the very last line."""
+    editor.load('\n\n'.join(f'Абзац номер {i}, довольно длинный, чтобы занять строку.'
+                            for i in range(40)))
+    editor.b.js("tiptapEditor.commands.focus('end'); true")
+    _type(editor, '\nи так злюсь')
+    assert 0.4 <= _caret_y(editor) <= 0.65, _caret_y(editor)
+    _type(editor, '\nещё строка\nи ещё одна\nи последняя')
+    assert 0.4 <= _caret_y(editor) <= 0.65, _caret_y(editor)
+
+
+def test_a_click_does_not_scroll_and_a_short_note_stays_put(editor):
+    editor.load('Короткая заметка.')
+    editor.b.js("window.scrollTo(0, 0); tiptapEditor.commands.focus('end'); true")
+    _type(editor, ' Ещё слово.')
+    assert editor.b.js('window.scrollY') == 0
+    editor.load('\n\n'.join(f'Абзац {i}.' for i in range(60)))
+    editor.b.js("window.scrollTo(0, 0); true")
+    rect = json.loads(editor.b.js("""JSON.stringify((() => {
+      const r = document.querySelector('.ProseMirror p:nth-child(20)').getBoundingClientRect();
+      return [r.left + 5, r.top + r.height / 2]; })())"""))
+    for kind in ('mousePressed', 'mouseReleased'):
+        editor.b.cmd('Input.dispatchMouseEvent', type=kind, x=rect[0], y=rect[1],
+                     button='left', clickCount=1)
+    time.sleep(0.3)
+    assert editor.b.js('window.scrollY') == 0
 
 
 def test_typed_quotes_are_russian(editor):
