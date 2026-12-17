@@ -260,6 +260,51 @@ def test_a_click_does_not_scroll_and_a_short_note_stays_put(editor):
     assert editor.b.js('window.scrollY') == 0
 
 
+def _day_with_a_note(browser, base):
+    """An Editor on a day that already has an entry, so Kill a note is there."""
+    for day in range(25, 10, -1):
+        browser.goto(f'{base}/day/2026-09-{day:02d}', settle=1.0)
+        if browser.js("!!document.querySelector('.delete-row')"):
+            browser.js('localStorage.clear(); true')
+            ed = Editor.__new__(Editor)
+            ed.b = browser
+            return ed
+    raise AssertionError('no day with a note in the demo diary')
+
+
+def _kill_a_note(editor):
+    return json.loads(editor.b.js("""JSON.stringify((() => {
+      const r = document.querySelector('.delete-row').getBoundingClientRect();
+      return {bottom: r.bottom + window.scrollY,
+              pageEnd: document.documentElement.scrollHeight,
+              onScreen: r.bottom - window.scrollY <= window.innerHeight,
+              viewBottom: r.bottom}; })())"""))
+
+
+def test_kill_a_note_stays_at_the_end_of_the_page(demo, browser):  # noqa: F811
+    """The room that lets the last line reach the middle goes above Kill a
+    note, not under it: the button ends the page, as before."""
+    ed = _day_with_a_note(browser, demo())
+    ed.load('\n\n'.join(f'Абзац номер {i}, довольно длинный, чтобы занять строку.'
+                         for i in range(40)))
+    ed.b.js("tiptapEditor.commands.focus('end'); true")
+    _type(ed, '\nи так злюсь')
+    assert 0.4 <= _caret_y(ed) <= 0.65, _caret_y(ed)
+    k = _kill_a_note(ed)
+    assert k['pageEnd'] - k['bottom'] <= 80, k     # its own bottom margin, no blank screen
+
+
+def test_a_short_note_moves_nothing_when_you_start_typing(demo, browser):  # noqa: F811
+    ed = _day_with_a_note(browser, demo())
+    ed.b.js("window.scrollTo(0, 0); true")
+    before = _kill_a_note(ed)
+    ed.b.js("tiptapEditor.commands.focus('end'); true")
+    _type(ed, ' Ещё слово.')
+    after = _kill_a_note(ed)
+    assert ed.b.js('window.scrollY') == 0
+    assert abs(after['viewBottom'] - before['viewBottom']) <= 1, (before, after)
+
+
 def test_typed_quotes_are_russian(editor):
     editor.load('')
     editor.b.js("""(() => { tiptapEditor.commands.focus();

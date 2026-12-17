@@ -188,17 +188,6 @@ textarea {
   cursor: pointer;
 }
 
-/* Room below the page so the last line of a long note can be typed in the
-   middle of the window, not on its bottom edge (keepCaretNearCentre in
-   tiptap-editor-init.js). An ::after, not padding: body is 100% tall and
-   the note overflows it, so padding would sit under the first screen.
-   body is a flex column, so the room must not shrink away. */
-body.note-writing::after {
-  content: "";
-  display: block;
-  flex: 0 0 50vh;
-}
-
 /* ========== Formatting Toolbar ========== */
 .formatting-toolbar {
   display: flex;
@@ -575,6 +564,9 @@ body.note-writing::after {
 .error-message p { margin: var(--il-tight) 0; }
 .delete-row {
   text-align: center;
+  /* body is a flex column 100% tall: when the room for writing a long note
+     (keepCaretNearCentre) makes the page taller, the row keeps its size. */
+  flex-shrink: 0;
   margin: var(--il-page-bottom) 0 var(--il-block);
 }
 .delete-btn {

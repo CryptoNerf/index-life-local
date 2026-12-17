@@ -92,10 +92,16 @@ function initTiptapEditor(options) {
    note was written on the last line of the screen. Its scroll props now
    start scrolling once the caret passes the middle and leave it there.
    Only typing and keyboard moves scroll (ProseMirror does not scroll on a
-   click), so reading back with the mouse stays put. The last line of the
-   note can reach the middle only if the page goes on below it, so the
-   page gets that room (body.note-writing::after) once the note is focused;
-   it stays after blur, so pressing Save does not make the page jump. */
+   click), so reading back with the mouse stays put.
+
+   The last line of the note can reach the middle only if the page goes on
+   below it. That room is an empty block right under the page column, so
+   whatever comes after it (Kill a note) stays at the end of the page
+   rather than hanging above half a screen of nothing. It is only as tall
+   as needed: a short note on a page that already fills the window gets
+   none, so nothing below the note moves when you start typing. It appears
+   with the first key and stays after blur, so pressing Save does not make
+   the page jump. */
 
 function keepCaretNearCentre(editor) {
   const view = editor.view;
@@ -109,15 +115,68 @@ function keepCaretNearCentre(editor) {
       scrollMargin: { top: above, bottom: below, left: 5, right: 5 },
     });
   };
+
+  // The page column holding the editor (a child of body), and the room
+  // right after it.
+  let column = view.dom;
+  while (column.parentElement && column.parentElement !== document.body) {
+    column = column.parentElement;
+  }
+  const room = document.createElement('div');
+  room.className = 'note-room';
+  room.setAttribute('aria-hidden', 'true');
+  room.style.cssText = 'flex: 0 0 auto; height: 0;';
+  if (column.parentElement === document.body) column.after(room);
+  else document.body.append(room);
+
+  let writing = false;
+  const outer = (el) => {
+    const s = getComputedStyle(el);
+    return s.display === 'none' ? null : { s, r: el.getBoundingClientRect() };
+  };
+  // How tall the room must be. Measured without changing the page (that
+  // could clamp the scroll), from the page's natural height: the column
+  // may be stretched to fill the window, and that stretch is free room.
+  const fitRoom = () => {
+    if (!writing) return false;
+    const need = Math.round(window.innerHeight * 0.45);
+    // From the last line of the note, not the box: a short note's box is
+    // taller than its text, and that empty part is room already.
+    const lastLine = view.coordsAtPos(view.state.doc.content.size).bottom;
+    let contentEnd = view.dom.getBoundingClientRect().bottom;
+    for (const el of column.children) {
+      const o = outer(el);
+      if (o) contentEnd = Math.max(contentEnd, o.r.bottom + parseFloat(o.s.marginBottom));
+    }
+    contentEnd += parseFloat(getComputedStyle(column).paddingBottom) || 0;
+    let after = 0;
+    for (let el = room.nextElementSibling; el; el = el.nextElementSibling) {
+      const o = outer(el);
+      if (o) after += o.r.height + parseFloat(o.s.marginTop) + parseFloat(o.s.marginBottom);
+    }
+    const height = Math.max(0, Math.ceil(need - (contentEnd - lastLine + after)));
+    const before = parseFloat(room.style.height) || 0;
+    if (Math.abs(height - before) < 1) return false;
+    room.style.height = height + 'px';
+    return height > before;
+  };
+
   apply();
-  window.addEventListener('resize', apply);
+  window.addEventListener('resize', () => { apply(); fitRoom(); });
   // Focus alone is not enough: a window that is not the active one types
   // without a focus event. Key and input events come before ProseMirror
   // scrolls for them, so the room is there for the first letter already.
-  const makeRoom = () => document.body.classList.add('note-writing');
-  editor.on('focus', makeRoom);
-  view.dom.addEventListener('keydown', makeRoom, true);
-  view.dom.addEventListener('beforeinput', makeRoom, true);
+  const startWriting = () => { writing = true; fitRoom(); };
+  editor.on('focus', startWriting);
+  view.dom.addEventListener('keydown', startWriting, true);
+  view.dom.addEventListener('beforeinput', startWriting, true);
+  // A new line needs a line more of room, and ProseMirror scrolled before
+  // it was there: scroll once more when the room grew.
+  editor.on('update', () => {
+    if (fitRoom()) {
+      queueMicrotask(() => view.dispatch(view.state.tr.scrollIntoView()));
+    }
+  });
 }
 
 function getMarkdownFromEditor(editor) {
